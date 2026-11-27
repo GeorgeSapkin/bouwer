@@ -7,7 +7,7 @@ use std::env;
 use winresource::WindowsResource;
 
 fn main() {
-    slint_build::compile("ui/appwindow.slint").unwrap();
+    slint_build::compile(".").unwrap();
 
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
         let mut res = WindowsResource::new();

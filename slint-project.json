@@ -1,4 +1,8 @@
 {
     "edition": "1.19",
-    "main": "ui/appwindow.slint"
+    "main": "ui/main.slint",
+    "library-paths": {
+        "dialogs": "ui/dialogs/slint-project.json",
+        "widgets": "ui/widgets/slint-project.json"
+    }
 }

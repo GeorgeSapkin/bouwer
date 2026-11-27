@@ -1,0 +1,5 @@
+{
+    "edition": "1.19",
+    "main": "main.slint",
+    "include-paths": ["../../assets"]
+}

@@ -18,12 +18,15 @@ import {
     VerticalBox,
 } from "std-widgets.slint";
 
-import { AboutDialog } from "about.slint";
-import { ImageBuilderItem, ImageBuilderList } from "builderlist.slint";
-import { EditableComboBox } from "combobox.slint";
-import { ImageButton } from "imagebutton.slint";
-import { DeviceDialog } from "device.slint";
-import { Notification } from "notification.slint";
+import { AboutDialog, DeviceDialog } from "@dialogs";
+
+import {
+    EditableComboBox,
+    ImageBuilderItem,
+    ImageBuilderList,
+    ImageButton,
+    Notification,
+} from "@widgets";
 
 global Constants {
     in-out property <length> autocomplete_element_height: 40px;
