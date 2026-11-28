@@ -139,6 +139,8 @@ async fn main() -> anyhow::Result<()> {
         .save()
         .context("Failed to save configuration")?;
 
+    remove_orphaned_package_cache(&cache).await;
+
     Ok(())
 }
 
@@ -1461,6 +1463,37 @@ async fn refresh_downloaded_builders(ui_weak: slint::Weak<AppWindow>) {
             s.downloaded_builders = model.into();
         });
     });
+}
+
+async fn remove_orphaned_package_cache(cache: &MetadataCache) {
+    let containers = match Containers::new() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Failed to initialize container engine: {e}");
+            return;
+        }
+    };
+
+    let Ok(tags) = containers.list_images(IMAGE_NAME).await else {
+        return;
+    };
+
+    let keep: Vec<(Version, Target)> = tags
+        .into_iter()
+        .flat_map(|(tag, _)| {
+            let image_tag: ImageTag = tag.into();
+
+            if let (Ok(version), Ok(target)) =
+                (Version::try_from(&image_tag), Target::try_from(&image_tag))
+            {
+                Some((version, target))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    cache.remove_orphaned_packages(&keep).await;
 }
 
 async fn set_image_exists(

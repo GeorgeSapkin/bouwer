@@ -4,7 +4,13 @@
 
 use crate::domain::{PackageList, ProfileId, ProfileList, Target, Version};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+const DELIM: &str = "-";
+const PACKAGES_PREFIX: &str = "packages";
+const PROFILES_PREFIX: &str = "profiles";
+const SUFFIX: &str = ".json";
 
 #[derive(Serialize, Deserialize)]
 struct PackageCacheRecord {
@@ -78,8 +84,51 @@ impl MetadataCache {
         }
     }
 
+    pub async fn remove_orphaned_packages(&self, keep: &[(Version, Target)]) {
+        let mut orphaned = Vec::new();
+
+        let Ok(mut entries) = tokio::fs::read_dir(&self.cache_path).await else {
+            return;
+        };
+        let prefix = format!("{PACKAGES_PREFIX}{DELIM}");
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+                continue;
+            };
+
+            // Use strip instead of trim as a filter
+            let Some(stem) = name
+                .strip_prefix(&prefix)
+                .and_then(|s| s.strip_suffix(SUFFIX))
+            else {
+                continue;
+            };
+
+            // Skip unparseable names
+            let Some(key) = parse_packages_stem(stem) else {
+                continue;
+            };
+
+            if !keep.contains(&key) {
+                orphaned.push(path);
+            }
+        }
+
+        for path in orphaned {
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => println!("Removed orphaned packages from {}", path.display()),
+                Err(e) => eprintln!(
+                    "Failed to remove orphaned packages from {}: {e}",
+                    path.display()
+                ),
+            }
+        }
+    }
+
     fn get_profile_path(&self, version: &Version) -> PathBuf {
-        self.cache_path.join(format!("profiles-{version}.json"))
+        self.cache_path
+            .join(format!("{PROFILES_PREFIX}{DELIM}{version}{SUFFIX}"))
     }
 
     fn get_package_path(
@@ -89,8 +138,27 @@ impl MetadataCache {
         profile_id: &ProfileId,
     ) -> PathBuf {
         self.cache_path.join(format!(
-            "packages-{version}-{}-{profile_id}.json",
+            "{PACKAGES_PREFIX}{DELIM}{version}{DELIM}{}{DELIM}{profile_id}{SUFFIX}",
             target.to_slug()
         ))
     }
+}
+
+fn parse_packages_stem(stem: &str) -> Option<(Version, Target)> {
+    let (version, rest) = {
+        let (version, rest) = stem.split_once(DELIM)?;
+        (Version::from(version), rest)
+    };
+
+    // rest = arch-subtarget-profile_id
+    let target = {
+        let mut parts = rest.splitn(3, DELIM);
+        let target = parts.next()?;
+        let subtarget = parts.next()?;
+        Target {
+            target: target.to_string(),
+            subtarget: subtarget.to_string(),
+        }
+    };
+    Some((version, target))
 }
