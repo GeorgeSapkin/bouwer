@@ -10,7 +10,7 @@ rust-version = "1.100"
 
 [dependencies]
 anyhow = "1.0"
-bollard = "0.21"
+bollard = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["alloc", "clock"] }
 fst = "0.4"
 futures-util = "0.3"
