@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::domain::{
-    Package, PackageList, Preset, Profile, ProfileId, ProfileList, ReleaseSeries, Target, Version,
+    Package, PackageList, Preset, Profile, ProfileId, ProfileList, Target, Version,
     deserialize_null_as_default, deserialize_u32_or_string,
 };
 
