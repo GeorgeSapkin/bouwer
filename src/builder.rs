@@ -205,4 +205,55 @@ mod tests {
             ]
         );
     }
+
+    /// Live test: runs `make info` in a real downloaded image builder and
+    /// parses the package list. Needs network, a reachable container engine,
+    /// and the builder image for the current latest release, e.g.:
+    /// `docker pull openwrt/imagebuilder:x86-64-25.12.6`
+    /// Run with: `cargo test -- --ignored test_fetch_package_list_live`
+    /// (ignored by default so CI stays hermetic).
+    #[tokio::test]
+    #[ignore]
+    async fn test_fetch_package_list_live() -> anyhow::Result<()> {
+        use crate::{cache::MetadataCache, client::OpenWrtClient};
+
+        let cache = MetadataCache::new(&std::env::temp_dir().join("bouwer-live-test"));
+        let client = OpenWrtClient::new("https://downloads.openwrt.org", cache);
+        let versions = client.fetch_versions().await?;
+        let version = versions.into_iter().next().expect("empty versions list");
+
+        let profiles = client.fetch_profiles(&version).await?;
+        let target = Target::from("x86/64");
+        let profile = profiles
+            .find_by_id_and_target(&ProfileId::from("generic"), &target)
+            .expect("no generic x86/64 profile upstream");
+
+        let containers = Containers::new()?;
+        assert!(
+            containers.is_available().await,
+            "container engine not reachable"
+        );
+        let builder = ImageBuilder::new(
+            containers,
+            "openwrt/imagebuilder",
+            &std::env::temp_dir(),
+            &version,
+            &target,
+        );
+        assert!(
+            builder.exists().await,
+            "download the builder first: docker pull openwrt/imagebuilder:{}-{}",
+            target.to_slug(),
+            version,
+        );
+
+        let packages = builder.fetch_package_list(&profile.id).await?;
+        let text = packages.to_string();
+        assert!(!text.is_empty(), "empty package list");
+        assert!(
+            text.contains("base-files"),
+            "expected base-files in package list, got: {text}"
+        );
+        Ok(())
+    }
 }

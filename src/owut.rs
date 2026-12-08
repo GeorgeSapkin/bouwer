@@ -151,6 +151,7 @@ impl OwutRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ReleaseSeries;
 
     fn fixture_request() -> OwutRequest {
         let json = include_str!("../tests/owut.json");
