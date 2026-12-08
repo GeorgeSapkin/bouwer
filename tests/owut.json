@@ -1,0 +1,51 @@
+{
+  "system_board": {
+    "kernel": "6.18.64",
+    "hostname": "openwrt",
+    "system": "QEMU Standard PC (Q35 + ICH9, 2009)",
+    "model": "QEMU Standard PC (Q35 + ICH9, 2009)",
+    "board_name": "qemu-standard-pc-q35-ich9-2009",
+    "rootfs_type": "ext4",
+    "release": {
+      "distribution": "OpenWrt",
+      "version": "SNAPSHOT",
+      "firmware_url": "https://downloads.openwrt.org/",
+      "revision": "r38550-ce51f2ff0f",
+      "target": "x86/64",
+      "manufacturer": "OpenWrt",
+      "description": "OpenWrt SNAPSHOT r38550-ce51f2ff0f",
+      "builddate": "1795564340"
+    }
+  },
+  "advanced_mode": "1",
+  "url": "https://sysupgrade.guerra24.net",
+  "branch": "SNAPSHOT",
+  "revision": "r38550-ce51f2ff0f",
+  "efi": true,
+  "rebuilder": [
+    "https://sysupgrade.antennine.org",
+    "https://sysupgrade.guerra24.net",
+    "https://sysupgrade.openwrt.org"
+  ],
+  "request_hash": "66e8274eb4cba42ab89d779788bb40d7d7c661fcc532887258976e9d6f6ed735",
+  "sha256_unsigned": "",
+  "client": "luci/26.328.53585~ff373d8",
+  "packages": {
+    "base-files": "1725~ce51f2ff0f",
+    "curl": "8.23.0-r2",
+    "dnsmasq-full": "2.93-r12",
+    "dropbear": "2026.94-r3",
+    "firewall4": "2026.11.08~3722eadc-r1",
+    "kmod-e1000e": "6.18.64-r1",
+    "luci": "26.328.53585~ff373d8",
+    "luci-app-attendedsysupgrade": "26.328.53585~ff373d8",
+    "nano-full": "9.3-r3",
+    "owut": "2026.11.08~55ed17f8-r1"
+  },
+  "profile": "qemu-standard-pc-q35-ich9-2009",
+  "target": "x86/64",
+  "version": "SNAPSHOT",
+  "diff_packages": true,
+  "filesystem": "ext4",
+  "rootfs_size_mb": "512"
+}

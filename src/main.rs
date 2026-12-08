@@ -31,6 +31,7 @@ mod config;
 mod containers;
 mod device;
 mod domain;
+mod owut;
 mod search;
 mod ssh;
 mod state;
@@ -42,6 +43,7 @@ use config::Config;
 use containers::Containers;
 use device::Device;
 use domain::{ImageTag, PackageList, Preset, ProfileId, ProfileList, Target, Version};
+use owut::OwutRequest;
 use ssh::{Ssh, SshOptions};
 use state::{AppWindowExt, AppWindowWeakExt, Notification, UIState};
 
@@ -190,6 +192,20 @@ fn setup_callbacks(
         (ui_weak, core, cache, get_image_builder),
         move |version| {
             on_load_preset(&ui_weak, &core, &cache, &get_image_builder, &version);
+        }
+    ));
+
+    state_bridge.on_load_owut_requested(clone!(
+        (ui_weak, core, client, cache, get_image_builder),
+        move |version| {
+            on_load_owut_requested(
+                &ui_weak,
+                &core,
+                &client,
+                &cache,
+                &get_image_builder,
+                &version,
+            );
         }
     ));
 
@@ -761,6 +777,117 @@ fn on_load_preset(
     tokio::spawn(future);
 }
 
+fn on_load_owut_requested(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    client: &OpenWrtClient,
+    cache: &MetadataCache,
+    get_image_builder: &GetImageBuilderFn,
+    version: &SharedString,
+) {
+    let selected: Version = version.as_str().into();
+    ui_weak.switch_state_to(UIState::Idle(None));
+
+    let future = clone!(
+        (ui_weak, core, client, cache, get_image_builder),
+        async move {
+            let picker = rfd::AsyncFileDialog::new()
+                .add_filter("JSON files", &["json"])
+                .set_title("Load owut Request")
+                .pick_file();
+
+            let Some(path) = picker.await else {
+                ui_weak.switch_state_to(UIState::Idle(None));
+                return;
+            };
+
+            ui_weak.switch_state_to(UIState::LoadingPreset);
+
+            let path = PathBuf::from(path);
+            if let Err(e) = load_owut_from_path(
+                &ui_weak,
+                &core,
+                &client,
+                cache,
+                &get_image_builder,
+                &selected,
+                &path,
+            )
+            .await
+            {
+                eprintln!("Error loading owut request: {e}");
+                let msg = format!("{e}");
+                ui_weak.update_state(move |s| {
+                    s.set_notification(Notification::Error, Some(&msg));
+                    s.switch_to(UIState::Idle(None));
+                });
+            }
+        }
+    );
+    tokio::spawn(future);
+}
+
+async fn load_owut_from_path(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    client: &OpenWrtClient,
+    cache: MetadataCache,
+    get_image_builder: &GetImageBuilderFn,
+    selected: &Version,
+    path: &Path,
+) -> anyhow::Result<()> {
+    let request: OwutRequest = {
+        let content = tokio::fs::read_to_string(path).await?;
+        serde_json::from_str(&content)?
+    };
+
+    let target = request.target();
+    let versions = core.read().expect("Core lock poisoned").versions.clone();
+
+    // Use the request's version when loaded, else warn and keep selected.
+    let mut warnings = Vec::new();
+    let version = match request.match_version(&versions) {
+        Some(v) => v.clone(),
+        None => {
+            warnings.push(format!(
+                "owut request targets '{}', keeping selected version {selected}.",
+                request.request_version(),
+            ));
+            selected.clone()
+        }
+    };
+
+    if version != *selected {
+        load_profiles_for_version(ui_weak, core, client, &version).await?;
+    }
+
+    let profiles = core.read().expect("Core lock poisoned").profiles.clone();
+    let (profile_id, _, mapped) = request.resolve_profile(&profiles, &target).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Board '{}' has no profile for target '{target}' in this version",
+            request.profile.as_str(),
+        )
+    })?;
+    if mapped {
+        warnings.push(format!(
+            "Board '{}' is not an image-builder profile; using generic for {target}.",
+            request.profile.as_str(),
+        ));
+    }
+
+    let preset = request.to_preset(&profile_id, &target, &version);
+
+    apply_preset(ui_weak, core, cache, get_image_builder, &version, preset).await?;
+
+    if !warnings.is_empty() {
+        let msg = warnings.join("\n");
+        ui_weak.update_state(move |s| {
+            s.set_notification(Notification::Warning, Some(&msg));
+        });
+    }
+    Ok(())
+}
+
 fn on_save_preset(ui_weak: &slint::Weak<AppWindow>, data: BuildData) {
     let preset = Preset::from(data);
     let filename = if let Some(extra_image_name) = &preset.extra_image_name {
@@ -996,6 +1123,34 @@ fn on_update_build_preview(ui_weak: &slint::Weak<AppWindow>, core: &SharedCore, 
     });
 }
 
+/// Fetches profiles for `version`, stores them in `core`, and resets the
+/// selection UI. Callers handle fetch errors themselves.
+async fn load_profiles_for_version(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    client: &OpenWrtClient,
+    version: &Version,
+) -> anyhow::Result<()> {
+    ui_weak.switch_state_to(UIState::LoadingProfiles(version.clone()));
+    let profiles = client.fetch_profiles(version).await?;
+    if let Ok(mut c) = core.write() {
+        c.profiles.clone_from(&profiles);
+    }
+    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+        ui.update_state(|s| {
+            s.reset_profile();
+            s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
+            s.switch_to(UIState::Idle(None));
+        });
+
+        let ui_weak = ui.as_weak();
+        let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+            ui.invoke_request_profile_search_focus();
+        });
+    });
+    Ok(())
+}
+
 fn on_version_changed(
     ui_weak: &slint::Weak<AppWindow>,
     core: &SharedCore,
@@ -1003,25 +1158,11 @@ fn on_version_changed(
     version: &SharedString,
 ) {
     let version: Version = version.as_str().into();
-    ui_weak.switch_state_to(UIState::LoadingProfiles(version.clone()));
     tokio::spawn(clone!((ui_weak, client, core), async move {
-        if let Ok(profiles) = client.fetch_profiles(&version).await {
-            if let Ok(mut c) = core.write() {
-                c.profiles = profiles;
-            }
-            let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                ui.update_state(|s| {
-                    s.reset_profile();
-                    s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
-                    s.switch_to(UIState::Idle(None));
-                });
-
-                let ui_weak = ui.as_weak();
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    ui.invoke_request_profile_search_focus();
-                });
-            });
-        } else {
+        if load_profiles_for_version(&ui_weak, &core, &client, &version)
+            .await
+            .is_err()
+        {
             ui_weak.update_state(move |s| {
                 s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
                 s.profiles_fetch_failed = true;
@@ -1269,6 +1410,17 @@ async fn load_preset_from_path(
         serde_json::from_str(&content)?
     };
 
+    apply_preset(ui_weak, core, cache, get_image_builder, version, preset).await
+}
+
+async fn apply_preset(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    cache: MetadataCache,
+    get_image_builder: &GetImageBuilderFn,
+    version: &Version,
+    preset: Preset,
+) -> anyhow::Result<()> {
     let (name, model, target) = core
         .read()
         .expect("Core lock poisoned")

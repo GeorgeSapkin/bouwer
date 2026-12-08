@@ -135,6 +135,7 @@ export global StateBridge {
     callback profile_search_edited(string);
     callback profile_search_key_pressed(ProfileSearchKeyData) -> bool;
     callback profile_selected(ProfileData);
+    callback load_owut_requested(string);
     callback refresh_builders_requested();
     callback save_preset_requested(BuildData);
     callback select_build_folder_requested();
@@ -328,6 +329,15 @@ export component AppWindow inherits Window {
 
                 clicked => {
                     StateBridge.load_preset_requested(root.state.selected_version);
+                }
+            }
+
+            load_owut_button := Button {
+                text: "Load owut request";
+                enabled: !root.state.busy && !root.state.profiles_fetch_failed;
+
+                clicked => {
+                    StateBridge.load_owut_requested(root.state.selected_version);
                 }
             }
 

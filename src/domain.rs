@@ -719,7 +719,7 @@ impl TryFrom<&ImageTag> for Version {
     }
 }
 
-fn deserialize_u32_or_string<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+pub(crate) fn deserialize_u32_or_string<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -730,14 +730,27 @@ where
         U32(u32),
     }
 
-    match U32OrString::deserialize(deserializer)? {
-        U32OrString::U32(v) => Ok((v > 0).then_some(v)),
-        U32OrString::String(s) if s.is_empty() => Ok(None),
-        U32OrString::String(s) => s
+    let parsed = Option::<U32OrString>::deserialize(deserializer)?;
+    match parsed {
+        None => Ok(None),
+        Some(U32OrString::U32(v)) => Ok((v > 0).then_some(v)),
+        Some(U32OrString::String(s)) if s.is_empty() => Ok(None),
+        Some(U32OrString::String(s)) => s
             .parse::<u32>()
             .map(|v| (v > 0).then_some(v))
             .map_err(serde::de::Error::custom),
     }
+}
+
+/// Deserializes `T`, substituting `T::default()` for missing or `null`
+/// values. Pair with `#[serde(default, deserialize_with = ...)]` for
+/// tolerant imports of external JSON.
+pub(crate) fn deserialize_null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[cfg(test)]
