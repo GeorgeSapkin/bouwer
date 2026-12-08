@@ -147,6 +147,36 @@ impl OwutRequest {
         }
     }
 }
+/// Defaults shadowed by an installed same-stem variant (`dnsmasq-full`
+/// shadows `dnsmasq`) or a known replacement pair. Only these are recorded
+/// as removed on import: plain absences (e.g. cross-release renames like
+/// `netifd`) stay installed, since force-removing core defaults on the basis
+/// of name drift risks a broken image.
+const REPLACEMENT_PAIRS: &[(&str, &str)] = &[("ca-bundle", "ca-certificates")];
+
+fn shadows(installed_name: &str, default_name: &str) -> bool {
+    installed_name.strip_suffix("-full") == Some(default_name)
+        || REPLACEMENT_PAIRS.contains(&(default_name, installed_name))
+}
+
+/// Splits builder `originals` into what an import keeps enabled plus the
+/// removals to record. Returns `(core_packages, removed_display)`: core
+/// feeds `-pkg` args at build time, so it carries the installed set plus
+/// the shadowed defaults as disabled.
+pub(crate) fn shadowed_removals(
+    installed: &PackageList,
+    originals: &PackageList,
+) -> (PackageList, String) {
+    let removed: PackageList = originals
+        .diff(installed)
+        .into_iter()
+        .filter(|p| installed.iter().any(|i| shadows(&i.name, &p.name)))
+        .collect();
+    let mut core = installed.clone();
+    core.extend(&removed, false);
+    let display = removed.to_string();
+    (core, display)
+}
 
 #[cfg(test)]
 mod tests {
@@ -376,5 +406,26 @@ mod tests {
             assert!(names.to_string().contains(name), "missing {name}");
         }
         assert!(!names.to_string().contains("6.18.64"));
+    }
+
+    #[test]
+    fn test_shadowed_removals() {
+        let installed = PackageList::from("dnsmasq-full ca-certificates luci nano");
+        let originals = PackageList::from("dnsmasq ca-bundle luci netifd fstools");
+        let (core, removed) = shadowed_removals(&installed, &originals);
+
+        // Shadowed defaults are recorded (with minus signs for the build) …
+        assert!(removed.contains("dnsmasq"));
+        assert!(removed.contains("ca-bundle"));
+        // … plain absences stay installed and unflagged.
+        assert!(!removed.contains("netifd"));
+        assert!(!removed.contains("fstools"));
+        assert!(!removed.contains("luci"));
+
+        let preview = core.to_string();
+        assert!(preview.contains("-dnsmasq"));
+        assert!(preview.contains("-ca-bundle"));
+        assert!(preview.contains("nano"));
+        assert!(!preview.contains("netifd"));
     }
 }

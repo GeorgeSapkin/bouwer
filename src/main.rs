@@ -43,7 +43,7 @@ use config::Config;
 use containers::Containers;
 use device::Device;
 use domain::{ImageTag, PackageList, Preset, ProfileId, ProfileList, Target, Version};
-use owut::OwutRequest;
+use owut::{OwutRequest, shadowed_removals};
 use ssh::{Ssh, SshOptions};
 use state::{AppWindowExt, AppWindowWeakExt, Notification, UIState};
 
@@ -877,7 +877,16 @@ async fn load_owut_from_path(
 
     let preset = request.to_preset(&profile_id, &target, &version);
 
-    apply_preset(ui_weak, core, cache, get_image_builder, &version, preset).await?;
+    apply_preset(
+        ui_weak,
+        core,
+        cache,
+        get_image_builder,
+        &version,
+        preset,
+        false,
+    )
+    .await?;
 
     if !warnings.is_empty() {
         let msg = warnings.join("\n");
@@ -1410,9 +1419,24 @@ async fn load_preset_from_path(
         serde_json::from_str(&content)?
     };
 
-    apply_preset(ui_weak, core, cache, get_image_builder, version, preset).await
+    apply_preset(
+        ui_weak,
+        core,
+        cache,
+        get_image_builder,
+        version,
+        preset,
+        true,
+    )
+    .await
 }
 
+/// Applies a preset to the UI and core state. With `record_removals`, the
+/// preset is treated as the exact package set: builder defaults missing
+/// from it are shown as removed and uninstalled at build time. Imports
+/// (e.g. owut) pass `false`: only defaults the import shadows with a
+/// same-stem variant or known replacement are recorded, plain absences
+/// (usually cross-release drift) stay installed.
 async fn apply_preset(
     ui_weak: &slint::Weak<AppWindow>,
     core: &SharedCore,
@@ -1420,6 +1444,7 @@ async fn apply_preset(
     get_image_builder: &GetImageBuilderFn,
     version: &Version,
     preset: Preset,
+    record_removals: bool,
 ) -> anyhow::Result<()> {
     let (name, model, target) = core
         .read()
@@ -1470,7 +1495,9 @@ async fn apply_preset(
         return Ok(());
     }
 
-    // Load original packages for comparison
+    // Load original packages for comparison. Imports only record removals
+    // for shadowed defaults (see `shadowed_removals`); the fetch itself is
+    // shared.
     let mut original_packages =
         fetch_packages_for_profile(&cache, get_image_builder, version, &target, &profile_id)
             .await
@@ -1481,10 +1508,15 @@ async fn apply_preset(
 
     // TODO: Disable build when there are no packages
     original_packages.extend(&PackageList::from(EXTRA_PACKAGES), true);
-    let removed_packages = original_packages.diff(&preset.packages).to_string();
+    let (core_packages, removed_packages) = if record_removals {
+        let removed_packages = original_packages.diff(&preset.packages).to_string();
+        (original_packages, removed_packages)
+    } else {
+        shadowed_removals(&preset.packages, &original_packages)
+    };
 
     if let Ok(mut c) = core.write() {
-        c.packages.clone_from(&original_packages);
+        c.packages.clone_from(&core_packages);
     }
 
     ui_weak.upgrade_in_event_loop(clone!((version), move |ui| {
