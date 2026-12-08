@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::BuildData;
 use crate::search::{SearchIndex, SearchIndexBuilder};
+use slint::Model as _;
 
 #[derive(Clone)]
 pub struct ImageTag(String);
@@ -222,6 +223,26 @@ impl<'iter> IntoIterator for &'iter PackageList {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Feed {
+    pub name: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_pem: Option<String>,
+}
+
+/// Converts UI feed rows into `Feed`s, shared by preset saving
+/// (`From<BuildData>`) and builds so both paths interpret rows identically.
+pub fn feeds_from_parts(rows: impl IntoIterator<Item = (String, String, String)>) -> Vec<Feed> {
+    rows.into_iter()
+        .map(|(name, url, key_pem)| Feed {
+            name: name.to_string(),
+            url: url.to_string(),
+            key_pem: (!key_pem.is_empty()).then(|| key_pem.to_string()),
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Preset {
     pub release_series: ReleaseSeries,
     pub target: Target,
@@ -239,6 +260,8 @@ pub struct Preset {
     pub disabled_services: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub overlay_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<Feed>,
 }
 
 impl From<BuildData> for Preset {
@@ -258,6 +281,11 @@ impl From<BuildData> for Preset {
                 .then(|| data.disabled_services.to_string()),
             overlay_path: (!data.overlay_path.is_empty())
                 .then(|| data.overlay_path.as_str().into()),
+            feeds: feeds_from_parts(
+                data.feeds
+                    .iter()
+                    .map(|f| (f.name.to_string(), f.url.to_string(), f.key_pem.to_string())),
+            ),
         }
     }
 }
@@ -963,6 +991,11 @@ mod tests {
             packages: "luci".into(),
             disabled_services: Some("dnsmasq".into()),
             overlay_path: Some("/path/to/overlay".into()),
+            feeds: vec![Feed {
+                name: "custom".into(),
+                url: "https://example.com/feed".into(),
+                key_pem: Some("PEM".into()),
+            }],
         };
 
         let json = serde_json::to_string(&preset).unwrap();
@@ -970,6 +1003,8 @@ mod tests {
         assert!(json.contains("\"extra_image_name\":\"openssl\""));
         assert!(json.contains("\"packages\":\"luci\""));
         assert!(json.contains("\"rootfs_size\":5000"));
+        assert!(json.contains("\"feeds\":[{"));
+        assert!(json.contains("https://example.com/feed"));
 
         let deserialized: Preset = serde_json::from_str(&json).unwrap();
         assert_eq!(preset, deserialized);
@@ -989,6 +1024,7 @@ mod tests {
             packages: "luci".into(),
             disabled_services: None,
             overlay_path: None,
+            feeds: vec![],
         };
 
         let json = serde_json::to_string(&preset).unwrap();
@@ -999,6 +1035,7 @@ mod tests {
         assert!(!json.contains("disabled_services"));
         assert!(!json.contains("overlay_path"));
         assert!(!json.contains("rootfs_size"));
+        assert!(!json.contains("feeds"));
 
         let deserialized: Preset = serde_json::from_str(&json).unwrap();
         assert_eq!(preset, deserialized);
@@ -1229,5 +1266,28 @@ mod tests {
 
         let s2: String = list.into();
         assert_eq!(s2, "pkg1 -pkg2");
+    }
+
+    #[test]
+    fn test_feeds_from_parts() {
+        let feeds = feeds_from_parts(vec![
+            (
+                "a".to_string(),
+                "https://a.example/x".to_string(),
+                "".to_string(),
+            ),
+            (
+                "b".to_string(),
+                "https://b.example/y".to_string(),
+                "PEM".to_string(),
+            ),
+        ]);
+        assert_eq!(feeds.len(), 2);
+        assert_eq!(feeds[0].name, "a");
+        assert_eq!(feeds[0].key_pem, None);
+        assert_eq!(feeds[1].key_pem.as_deref(), Some("PEM"));
+
+        let empty: Vec<Feed> = feeds_from_parts(vec![]);
+        assert!(empty.is_empty());
     }
 }

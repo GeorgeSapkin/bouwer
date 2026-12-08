@@ -255,7 +255,15 @@ impl Containers {
         } else {
             let mut binds = Vec::new();
             for volume in volumes {
-                let _ = fs::create_dir_all(&volume.src).await;
+                // Mount sources may be files (e.g. an overlaid repositories
+                // list or key); only ensure whatever must exist beforehand.
+                if volume.src.is_file() {
+                    if let Some(parent) = volume.src.parent() {
+                        let _ = fs::create_dir_all(parent).await;
+                    }
+                } else {
+                    let _ = fs::create_dir_all(&volume.src).await;
+                }
                 binds.push(format!(
                     "{}:{}{}",
                     volume.src.display(),

@@ -41,7 +41,9 @@ use client::OpenWrtClient;
 use config::Config;
 use containers::Containers;
 use device::Device;
-use domain::{ImageTag, PackageList, Preset, ProfileId, ProfileList, Target, Version};
+use domain::{
+    Feed, ImageTag, PackageList, Preset, ProfileId, ProfileList, Target, Version, feeds_from_parts,
+};
 use ssh::{Ssh, SshOptions};
 use state::{AppWindowExt, AppWindowWeakExt, Notification, UIState};
 
@@ -197,6 +199,18 @@ fn setup_callbacks(
         &ui_weak, data
     )));
 
+    state_bridge.on_add_feed_requested(clone!((ui_weak), move |data| {
+        on_add_feed(&ui_weak, data);
+    }));
+
+    state_bridge.on_remove_feed_requested(clone!((ui_weak), move |index| {
+        on_remove_feed(&ui_weak, index);
+    }));
+
+    state_bridge.on_select_feed_key_requested(clone!((ui_weak), move || {
+        on_select_feed_key(&ui_weak);
+    }));
+
     state_bridge.on_open_build_folder_requested(clone!((ui_weak, core), move |target| {
         on_open_build_folder(&ui_weak, &core, &target);
     }));
@@ -307,6 +321,11 @@ fn on_build(
     let rootfs_size = data.rootfs_size.cast_unsigned();
     let disabled_services = data.disabled_services.clone();
     let overlay_path = data.overlay_path.clone();
+    let feeds: Vec<Feed> = feeds_from_parts(
+        data.feeds
+            .iter()
+            .map(|f| (f.name.to_string(), f.url.to_string(), f.key_pem.to_string())),
+    );
 
     tokio::spawn(clone!((ui_weak, core, get_image_builder), async move {
         println!("Initializing...");
@@ -350,16 +369,19 @@ fn on_build(
         };
 
         let stream = image_builder
-            .build_firmware(BuildArgs {
-                profile_id,
-                packages,
-                extra_image_name: (!extra_image_name.is_empty())
-                    .then_some(extra_image_name.as_str()),
-                rootfs_size: (rootfs_size > 0).then_some(rootfs_size),
-                disabled_services: (!disabled_services.is_empty())
-                    .then_some(disabled_services.as_str()),
-                overlay_path: (!overlay_path.is_empty()).then_some(overlay_path.as_str()),
-            })
+            .build_firmware(
+                BuildArgs {
+                    profile_id,
+                    packages,
+                    extra_image_name: (!extra_image_name.is_empty())
+                        .then_some(extra_image_name.as_str()),
+                    rootfs_size: (rootfs_size > 0).then_some(rootfs_size),
+                    disabled_services: (!disabled_services.is_empty())
+                        .then_some(disabled_services.as_str()),
+                    overlay_path: (!overlay_path.is_empty()).then_some(overlay_path.as_str()),
+                },
+                &feeds,
+            )
             .await;
 
         let mut stream = match stream {
@@ -759,6 +781,72 @@ fn on_load_preset(
         }
     });
     tokio::spawn(future);
+}
+
+fn on_add_feed(ui_weak: &slint::Weak<AppWindow>, data: FeedData) {
+    if data.name.trim().is_empty() {
+        ui_weak.set_notification(Notification::Error, Some("Feed name must not be empty"));
+        return;
+    }
+    let url = data.url.trim().to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        ui_weak.set_notification(Notification::Error, Some("Feed needs an http(s) URL"));
+        return;
+    }
+    if data.key_pem.trim().is_empty() {
+        ui_weak.set_notification(
+            Notification::Error,
+            Some("Feed needs a public key; unsigned feeds are not supported"),
+        );
+        return;
+    }
+    ui_weak.update_state(move |s| {
+        let mut feeds: Vec<FeedData> = s.feeds.iter().collect();
+        feeds.push(data);
+        s.feeds = Rc::new(VecModel::from(feeds)).into();
+        s.feed_key_name = SharedString::new();
+        s.feed_key_pem = SharedString::new();
+    });
+}
+
+fn on_remove_feed(ui_weak: &slint::Weak<AppWindow>, index: i32) {
+    ui_weak.update_state(move |s| {
+        let mut feeds: Vec<FeedData> = s.feeds.iter().collect();
+        if index >= 0 && (index as usize) < feeds.len() {
+            feeds.remove(index as usize);
+            s.feeds = Rc::new(VecModel::from(feeds)).into();
+        }
+    });
+}
+
+fn on_select_feed_key(ui_weak: &slint::Weak<AppWindow>) {
+    let ui_weak = ui_weak.clone();
+    tokio::spawn(async move {
+        let picker = rfd::AsyncFileDialog::new()
+            .add_filter("Public keys", &["pem", "pub", "key", "asc"])
+            .set_title("Select Feed Public Key")
+            .pick_file();
+
+        let Some(path) = picker.await else {
+            return;
+        };
+
+        let path = PathBuf::from(path);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match tokio::fs::read_to_string(&path).await {
+            Ok(pem) if !pem.trim().is_empty() => ui_weak.update_state(move |s| {
+                s.feed_key_name = name.into();
+                s.feed_key_pem = pem.into();
+            }),
+            _ => ui_weak.set_notification(
+                Notification::Error,
+                Some("Selected key file is empty or unreadable"),
+            ),
+        }
+    });
 }
 
 fn on_save_preset(ui_weak: &slint::Weak<AppWindow>, data: BuildData) {
@@ -1290,8 +1378,23 @@ async fn load_preset_from_path(
             )
         })?;
 
+    let feeds: Vec<FeedData> = preset
+        .feeds
+        .iter()
+        .map(|f| FeedData {
+            name: f.name.as_str().into(),
+            url: f.url.as_str().into(),
+            key_name: f
+                .key_pem
+                .as_ref()
+                .map(|_| ImageBuilder::feed_key_filename(&f.name).into())
+                .unwrap_or_default(),
+            key_pem: f.key_pem.clone().unwrap_or_default().into(),
+        })
+        .collect();
+
     let profile_id = preset.profile_id.clone();
-    ui_weak.update_state(clone!((profile_id, target), move |s| {
+    ui_weak.update_state(clone!((profile_id, target, feeds), move |s| {
         s.disabled_services_text = preset.disabled_services.unwrap_or_default().into();
         s.extra_image_name_text = preset.extra_image_name.unwrap_or_default().into();
         s.overlay_path_text = preset
@@ -1310,6 +1413,7 @@ async fn load_preset_from_path(
         s.selected_id = profile_id.as_ref().into();
         s.selected_model = model.into();
         s.selected_target = target.to_string().into();
+        s.feeds = Rc::new(VecModel::from(feeds)).into();
     }));
 
     let exists = set_image_exists(ui_weak, get_image_builder, version, &target, false).await;
