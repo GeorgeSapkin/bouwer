@@ -31,7 +31,7 @@ Bouwer means builder in Dutch.
 - Manages downloaded image builders and allows removing them from within the
   app.
 - Supports OpenWrt version 21.02 and above, including release candidates.
-- Imports owut / Attended SysUpgrade JSON requests ("Load owut request") as build settings, resolving board, version, packages, and rootfs size; server-side fields (rebuilders, hashes) are ignored. Imports are additive: installed packages are ensured, and only conflicting defaults the payload shadows (e.g. `dnsmasq` shadowed by `dnsmasq-full`) are uninstalled — unlike presets, which define the exact set.
+- Imports owut / Attended SysUpgrade JSON requests ("Load owut request") as build settings, resolving board, version, packages, and rootfs size; server-side fields (rebuilders, hashes) are ignored. Imports are additive: installed packages are ensured, and only conflicting defaults the payload shadows (e.g. `dnsmasq` shadowed by `dnsmasq-full`) are uninstalled — unlike presets, which define the exact set. Packages from custom feeds are kept as-is but must exist in the builder's feeds at build time; delete them from the package list if the build cannot resolve them.
 
 ## Requirements
 
