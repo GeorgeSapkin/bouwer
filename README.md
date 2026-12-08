@@ -22,6 +22,7 @@ Bouwer means builder in Dutch.
 - Allows easy configuration of installed packages, setting the size of the root
   filesystem, disabling unwanted services, and including a filesystem overlay
   with your custom files.
+- Runs a custom first-boot script (uci-defaults) on the built firmware.
 - Uses official OpenWrt image builder images (via Podman or Docker).
 - Stores and loads your build configurations as presets, making it easy to reuse
   settings for newer OpenWrt versions.
