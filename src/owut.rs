@@ -352,4 +352,29 @@ mod tests {
         assert_eq!(preset.release_series, ReleaseSeries::from("24.10"));
         assert!(version.same_release_series(&preset.release_series));
     }
+
+    #[test]
+    fn test_owut_full_request_fixture() {
+        let json = include_str!("../tests/owut-full.json");
+        let req: OwutRequest =
+            serde_json::from_str(json).expect("Failed to deserialize full fixture");
+        assert_eq!(req.version, "SNAPSHOT");
+        assert_eq!(req.request_version(), "SNAPSHOT");
+        assert_eq!(req.target(), Target::from("x86/64"));
+        assert_eq!(req.rootfs_size_mb, Some(512));
+        assert_eq!(req.packages.len(), 100);
+
+        // Versions stay pins; only names cross into the build.
+        let names = req.package_names();
+        for name in [
+            "owut",
+            "kernel",
+            "kmod-e1000e",
+            "luci-app-banip",
+            "tailscale",
+        ] {
+            assert!(names.to_string().contains(name), "missing {name}");
+        }
+        assert!(!names.to_string().contains("6.18.64"));
+    }
 }
