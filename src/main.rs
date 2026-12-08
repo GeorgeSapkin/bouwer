@@ -1414,6 +1414,8 @@ async fn load_preset_from_path(
         s.selected_model = model.into();
         s.selected_target = target.to_string().into();
         s.feeds = Rc::new(VecModel::from(feeds)).into();
+        s.feed_key_name = SharedString::new();
+        s.feed_key_pem = SharedString::new();
     }));
 
     let exists = set_image_exists(ui_weak, get_image_builder, version, &target, false).await;
