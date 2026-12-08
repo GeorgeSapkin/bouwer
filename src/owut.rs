@@ -435,7 +435,11 @@ mod tests {
 
         // Mirrors get_build_command_preview: installed text extended with
         // the shadowed core, then packed into the make invocation.
-        let installed = PackageList::from("dnsmasq-full ca-certificates luci nano");
+        // "netbird" and "luci-app-netbird" stand in for custom-feed packages:
+        // `owut list` omits those, so the JSON request (which carries them)
+        // must stay the import format for them to survive.
+        let installed =
+            PackageList::from("dnsmasq-full ca-certificates luci nano netbird luci-app-netbird");
         let originals = PackageList::from("dnsmasq ca-bundle luci netifd fstools");
         let (core, _) = shadowed_removals(&installed, &originals);
 
@@ -464,8 +468,15 @@ mod tests {
         // Drift absences stay installed: no removal flags leak back in.
         assert!(!tokens.iter().any(|t| *t == "-netifd" || *t == "-fstools"));
         assert!(!tokens.contains(&"-luci"));
-        // Installed packages still ride along enabled.
+        // Installed packages still ride along enabled, including ones from
+        // custom feeds that `owut list` would omit.
         assert!(tokens.contains(&"dnsmasq-full"));
         assert!(tokens.contains(&"nano"));
+        assert!(tokens.contains(&"netbird"));
+        assert!(tokens.contains(&"luci-app-netbird"));
+        // An explicit `-nftables`-style removal from `owut list` has no
+        // counterpart in the JSON request, so the stock default stays;
+        // harmless, and co-installable (unlike the shadowed pair above).
+        assert!(!tokens.iter().any(|t| *t == "-nftables"));
     }
 }
