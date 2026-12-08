@@ -307,6 +307,7 @@ fn on_build(
     let rootfs_size = data.rootfs_size.cast_unsigned();
     let disabled_services = data.disabled_services.clone();
     let overlay_path = data.overlay_path.clone();
+    let uci_defaults = data.uci_defaults.clone();
 
     tokio::spawn(clone!((ui_weak, core, get_image_builder), async move {
         println!("Initializing...");
@@ -359,6 +360,7 @@ fn on_build(
                 disabled_services: (!disabled_services.is_empty())
                     .then_some(disabled_services.as_str()),
                 overlay_path: (!overlay_path.is_empty()).then_some(overlay_path.as_str()),
+                firstboot_script: (!uci_defaults.is_empty()).then_some(uci_defaults.as_str()),
             })
             .await;
 
@@ -1218,6 +1220,7 @@ fn get_build_command_preview(core: &SharedCore, data: &BuildData) -> String {
         disabled_services: (!data.disabled_services.is_empty())
             .then_some(data.disabled_services.as_str()),
         overlay_path: (!data.overlay_path.is_empty()).then_some(data.overlay_path.as_str()),
+        firstboot_script: (!data.uci_defaults.is_empty()).then_some(data.uci_defaults.as_str()),
     }
     .into();
 
@@ -1293,6 +1296,7 @@ async fn load_preset_from_path(
     let profile_id = preset.profile_id.clone();
     ui_weak.update_state(clone!((profile_id, target), move |s| {
         s.disabled_services_text = preset.disabled_services.unwrap_or_default().into();
+        s.uci_defaults_text = preset.uci_defaults.unwrap_or_default().into();
         s.extra_image_name_text = preset.extra_image_name.unwrap_or_default().into();
         s.overlay_path_text = preset
             .overlay_path

@@ -46,6 +46,7 @@ export struct AppState {
     notification_is_warning: bool,
     original_packages: [string],
     overlay_path_text: string,
+    uci_defaults_text: string,
     packages_text: string,
     profiles_fetch_failed: bool,
     profiles: [string],
@@ -76,6 +77,7 @@ export struct BuildData {
     packages: string,
     disabled_services: string,
     overlay_path: string,
+    uci_defaults: string,
 }
 
 export struct DownloadBuilderData {
@@ -164,6 +166,7 @@ export component AppWindow inherits Window {
             packages: root.state.packages_text,
             disabled_services: root.state.disabled_services_text,
             overlay_path: root.state.overlay_path_text,
+            uci_defaults: root.state.uci_defaults_text,
         });
     }
 
@@ -345,6 +348,7 @@ export component AppWindow inherits Window {
                         packages: root.state.packages_text,
                         disabled_services: root.state.disabled_services_text,
                         overlay_path: root.state.overlay_path_text,
+                        uci_defaults: root.state.uci_defaults_text,
                     });
                 }
             }
@@ -492,6 +496,28 @@ export component AppWindow inherits Window {
                         min-height: 60px;
                         placeholder-text: "none";
                         read-only: true;
+                    }
+
+                    Text {
+                        text: "Script to run on first boot (uci-defaults):";
+                        horizontal-alignment: left;
+
+                        Tooltip {
+                            text: @markdown(
+                                "Shell script executed once at first boot; staged as etc/uci-defaults/95-bouwer-firstboot"
+                            );
+                        }
+                    }
+
+                    uci_defaults_text := TextEdit {
+                        text <=> StateBridge.state.uci_defaults_text;
+                        enabled: !root.state.busy && root.state.image_exists;
+                        min-height: 60px;
+                        placeholder-text: "none";
+
+                        edited => {
+                            root.recalculate_preview();
+                        }
                     }
                 }
             }
@@ -738,6 +764,7 @@ export component AppWindow inherits Window {
                         packages: root.state.packages_text,
                         disabled_services: root.state.disabled_services_text,
                         overlay_path: root.state.overlay_path_text,
+                        uci_defaults: root.state.uci_defaults_text,
                     });
                 }
             }

@@ -239,6 +239,8 @@ pub struct Preset {
     pub disabled_services: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub overlay_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub uci_defaults: Option<String>,
 }
 
 impl From<BuildData> for Preset {
@@ -258,6 +260,7 @@ impl From<BuildData> for Preset {
                 .then(|| data.disabled_services.to_string()),
             overlay_path: (!data.overlay_path.is_empty())
                 .then(|| data.overlay_path.as_str().into()),
+            uci_defaults: (!data.uci_defaults.is_empty()).then(|| data.uci_defaults.to_string()),
         }
     }
 }
@@ -963,6 +966,7 @@ mod tests {
             packages: "luci".into(),
             disabled_services: Some("dnsmasq".into()),
             overlay_path: Some("/path/to/overlay".into()),
+            uci_defaults: Some("#!/bin/sh\necho hi".into()),
         };
 
         let json = serde_json::to_string(&preset).unwrap();
@@ -970,6 +974,7 @@ mod tests {
         assert!(json.contains("\"extra_image_name\":\"openssl\""));
         assert!(json.contains("\"packages\":\"luci\""));
         assert!(json.contains("\"rootfs_size\":5000"));
+        assert!(json.contains("\"uci_defaults\":\"#!/bin/sh\\necho hi\""));
 
         let deserialized: Preset = serde_json::from_str(&json).unwrap();
         assert_eq!(preset, deserialized);
@@ -989,6 +994,7 @@ mod tests {
             packages: "luci".into(),
             disabled_services: None,
             overlay_path: None,
+            uci_defaults: None,
         };
 
         let json = serde_json::to_string(&preset).unwrap();
@@ -999,6 +1005,7 @@ mod tests {
         assert!(!json.contains("disabled_services"));
         assert!(!json.contains("overlay_path"));
         assert!(!json.contains("rootfs_size"));
+        assert!(!json.contains("uci_defaults"));
 
         let deserialized: Preset = serde_json::from_str(&json).unwrap();
         assert_eq!(preset, deserialized);
