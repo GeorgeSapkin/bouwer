@@ -428,4 +428,44 @@ mod tests {
         assert!(preview.contains("nano"));
         assert!(!preview.contains("netifd"));
     }
+
+    #[test]
+    fn test_shadowed_removals_build_args() {
+        use crate::builder::BuildArgs;
+
+        // Mirrors get_build_command_preview: installed text extended with
+        // the shadowed core, then packed into the make invocation.
+        let installed = PackageList::from("dnsmasq-full ca-certificates luci nano");
+        let originals = PackageList::from("dnsmasq ca-bundle luci netifd fstools");
+        let (core, _) = shadowed_removals(&installed, &originals);
+
+        let mut packages = installed.clone();
+        packages.extend(&core, false);
+        let args: Vec<String> = BuildArgs {
+            profile_id: ProfileId::from("generic"),
+            packages,
+            extra_image_name: None,
+            rootfs_size: None,
+            disabled_services: None,
+            overlay_path: None,
+        }
+        .into();
+        let packages_arg = args
+            .iter()
+            .find(|a| a.starts_with("PACKAGES="))
+            .expect("PACKAGES arg missing");
+        let tokens: Vec<&str> = packages_arg["PACKAGES=".len()..]
+            .split_whitespace()
+            .collect();
+
+        // Shadowed defaults are uninstalled so their replacements can install.
+        assert!(tokens.contains(&"-dnsmasq"));
+        assert!(tokens.contains(&"-ca-bundle"));
+        // Drift absences stay installed: no removal flags leak back in.
+        assert!(!tokens.iter().any(|t| *t == "-netifd" || *t == "-fstools"));
+        assert!(!tokens.contains(&"-luci"));
+        // Installed packages still ride along enabled.
+        assert!(tokens.contains(&"dnsmasq-full"));
+        assert!(tokens.contains(&"nano"));
+    }
 }
