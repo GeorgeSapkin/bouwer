@@ -32,6 +32,13 @@ global Constants {
     in-out property <length> autocomplete_element_height: 40px;
 }
 
+export struct FeedData {
+    name: string,
+    url: string,
+    key_name: string,
+    key_pem: string,
+}
+
 export struct AppState {
     build_command_preview: string,
     build_path_text: string,
@@ -61,6 +68,9 @@ export struct AppState {
     show_about: bool,
     show_rcs: bool,
     show_device_dialog: bool,
+    feeds: [FeedData],
+    feed_key_name: string,
+    feed_key_pem: string,
     ssh_agent_identities: [string],
     status_text: string,
     version: string,
@@ -76,6 +86,7 @@ export struct BuildData {
     packages: string,
     disabled_services: string,
     overlay_path: string,
+    feeds: [FeedData],
 }
 
 export struct DownloadBuilderData {
@@ -129,6 +140,9 @@ export global StateBridge {
     callback download_builder_requested(DownloadBuilderData);
     callback fetch_from_device_requested(FetchFromDeviceData);
     callback fetch_ssh_agent_identities_requested();
+    callback add_feed_requested(FeedData);
+    callback remove_feed_requested(int);
+    callback select_feed_key_requested();
     callback load_preset_requested(string);
     callback open_build_folder_requested(string);
     callback packages_edited(string);
@@ -164,6 +178,7 @@ export component AppWindow inherits Window {
             packages: root.state.packages_text,
             disabled_services: root.state.disabled_services_text,
             overlay_path: root.state.overlay_path_text,
+                        feeds: root.state.feeds,
         });
     }
 
@@ -345,6 +360,7 @@ export component AppWindow inherits Window {
                         packages: root.state.packages_text,
                         disabled_services: root.state.disabled_services_text,
                         overlay_path: root.state.overlay_path_text,
+                        feeds: root.state.feeds,
                     });
                 }
             }
@@ -628,6 +644,104 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+
+                    Text {
+                        text: "Custom feed repositories:";
+                        horizontal-alignment: left;
+
+                        Tooltip {
+                            text: @markdown(
+                                "Additional apk package feeds merged into the image builder; unsigned feeds are rejected"
+                            );
+                        }
+                    }
+
+                    feed_list := ListView {
+                        min-height: 60px;
+                        enabled: !root.state.busy;
+
+                        for feed[idx] in root.state.feeds: HorizontalBox {
+                            padding: 2px;
+
+                            Text {
+                                text: feed.name;
+                                width: 100px;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: feed.url;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: feed.key_name == "" ? "no key" : feed.key_name;
+                                width: 120px;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+
+                            Button {
+                                text: "Remove";
+                                enabled: !root.state.busy;
+
+                                clicked => {
+                                    StateBridge.remove_feed_requested(idx);
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalBox {
+                        padding: 0px;
+
+                        feed_name_input := LineEdit {
+                            width: 100px;
+                            placeholder-text: "Name";
+                            enabled: !root.state.busy;
+                        }
+
+                        feed_url_input := LineEdit {
+                            horizontal-stretch: 1;
+                            placeholder-text: "https://example.com/feed";
+                            enabled: !root.state.busy;
+                        }
+
+                        Text {
+                            text: root.state.feed_key_name == "" ? "No key selected" : root.state.feed_key_name;
+                            width: 120px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+
+                        Button {
+                            text: "Select key";
+                            enabled: !root.state.busy;
+
+                            clicked => {
+                                StateBridge.select_feed_key_requested();
+                            }
+                        }
+
+                        Button {
+                            text: "Add feed";
+                            enabled: !root.state.busy;
+
+                            clicked => {
+                                StateBridge.add_feed_requested({
+                                    name: feed_name_input.text,
+                                    url: feed_url_input.text,
+                                    key_name: root.state.feed_key_name,
+                                    key_pem: root.state.feed_key_pem,
+                                });
+                                feed_name_input.text = "";
+                                feed_url_input.text = "";
+                            }
+                        }
+                    }
                 }
             }
 
@@ -738,6 +852,7 @@ export component AppWindow inherits Window {
                         packages: root.state.packages_text,
                         disabled_services: root.state.disabled_services_text,
                         overlay_path: root.state.overlay_path_text,
+                        feeds: root.state.feeds,
                     });
                 }
             }
