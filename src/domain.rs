@@ -767,7 +767,10 @@ impl From<&str> for Version {
                     .first()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or_default(),
-                minor: parts.get(1).and_then(|v| v.parse().ok()).unwrap_or_default(),
+                minor: parts
+                    .get(1)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_default(),
                 patch: 0,
                 rc: None,
                 snapshot: true,
@@ -962,10 +965,7 @@ mod tests {
             serde_json::from_str(versions_json).expect("Failed to deserialize versions fixture");
         assert_eq!(
             versions.snapshot_series(),
-            vec![
-                ReleaseSeries::from("25.12"),
-                ReleaseSeries::from("24.10")
-            ]
+            vec![ReleaseSeries::from("25.12"), ReleaseSeries::from("24.10")]
         );
 
         let sparse = OpenWrtVersions {

@@ -22,7 +22,12 @@ impl OpenWrtClient {
     }
 
     pub async fn fetch_profiles(&self, version: &Version) -> anyhow::Result<ProfileList> {
-        if let Some(profiles) = self.cache.get_profiles(version).await {
+        // Releases are immutable; snapshots roll, so never serve or store
+        // cached profiles for them. Otherwise added/renamed profiles stay
+        // invisible until the cache is wiped by hand.
+        if !version.snapshot
+            && let Some(profiles) = self.cache.get_profiles(version).await
+        {
             return Ok(profiles);
         }
 
@@ -43,7 +48,9 @@ impl OpenWrtClient {
         })
         .await??;
 
-        self.cache.store_profiles(version, &profiles).await;
+        if !version.snapshot {
+            self.cache.store_profiles(version, &profiles).await;
+        }
 
         Ok(profiles)
     }
@@ -62,6 +69,7 @@ impl OpenWrtClient {
         })
         .await??;
         // `.versions.json` lists releases only; snapshots sort on top.
+        // Drop any snapshot entries upstream may list to avoid duplicates.
         let mut versions = vec![Version::main_snapshot()];
         versions.extend(
             overview
@@ -69,7 +77,7 @@ impl OpenWrtClient {
                 .iter()
                 .map(Version::branch_snapshot),
         );
-        versions.extend(overview.versions_list);
+        versions.extend(overview.versions_list.into_iter().filter(|v| !v.snapshot));
         Ok(versions)
     }
 }
