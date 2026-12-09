@@ -26,7 +26,12 @@ impl OpenWrtClient {
             return Ok(profiles);
         }
 
-        let url = format!("{}/releases/{version}/.overview.json", self.base_url);
+        let path = if version.is_main_snapshot() {
+            "snapshots".to_string()
+        } else {
+            format!("releases/{version}")
+        };
+        let url = format!("{}/{path}/.overview.json", self.base_url);
         println!("Fetching profiles from {url}");
         let profiles = tokio::task::spawn_blocking(move || -> anyhow::Result<ProfileList> {
             let data: OpenWrtOverview = ureq::get(&url)
@@ -46,17 +51,25 @@ impl OpenWrtClient {
     pub async fn fetch_versions(&self) -> anyhow::Result<Vec<Version>> {
         let url = format!("{}/.versions.json", self.base_url);
         println!("Fetching versions from {url}");
-        let versions: Vec<Version> = tokio::task::spawn_blocking(move || {
-            Ok::<Vec<Version>, anyhow::Error>(
+        let overview = tokio::task::spawn_blocking(move || {
+            Ok::<OpenWrtVersions, anyhow::Error>(
                 ureq::get(&url)
                     .header("User-Agent", USER_AGENT)
                     .call()?
                     .body_mut()
-                    .read_json::<OpenWrtVersions>()?
-                    .versions_list,
+                    .read_json::<OpenWrtVersions>()?,
             )
         })
         .await??;
+        // `.versions.json` lists releases only; snapshots sort on top.
+        let mut versions = vec![Version::main_snapshot()];
+        versions.extend(
+            overview
+                .snapshot_series()
+                .iter()
+                .map(Version::branch_snapshot),
+        );
+        versions.extend(overview.versions_list);
         Ok(versions)
     }
 }
