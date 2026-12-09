@@ -259,8 +259,8 @@ fn setup_callbacks(
         on_show_rcs_toggled(&ui_weak, &core, data);
     }));
 
-    state_bridge.on_show_snapshots_toggled(clone!((ui_weak, core), move |data| {
-        on_show_snapshots_toggled(&ui_weak, &core, data);
+    state_bridge.on_show_snapshots_toggled(clone!((ui_weak, core, client), move |data| {
+        on_show_snapshots_toggled(&ui_weak, &core, &client, data);
     }));
 
     state_bridge.on_version_changed(clone!((ui_weak, core, client), move |version| {
@@ -998,27 +998,70 @@ fn on_show_rcs_toggled(ui_weak: &slint::Weak<AppWindow>, core: &SharedCore, data
 fn on_show_snapshots_toggled(
     ui_weak: &slint::Weak<AppWindow>,
     core: &SharedCore,
+    client: &OpenWrtClient,
     data: ShowSnapshotsData,
 ) {
     let versions = core.read().expect("Core lock poisoned").versions.clone();
+    let filtered = filter_versions(&versions, data.show_rcs, data.show_snapshots);
+    let first = filtered.first().map(|s| Version::from(s.as_str()));
 
     ui_weak.update_state(move |s| {
-        let filtered = filter_versions(&versions, data.show_rcs, data.show_snapshots);
         s.versions = Rc::new(VecModel::from(filtered)).into();
-
-        if !data.show_snapshots && data.version.contains("SNAPSHOT") {
-            s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
-            s.search_text = "".into();
-            s.selected_version = SharedString::new();
-            s.reset_profile();
-        }
     });
+
+    // The rebuilt model resets the combo to its first entry; follow it so
+    // the displayed version and the selection never disagree.
+    if let Some(first) = first {
+        tokio::spawn(clone!((ui_weak, core, client), async move {
+            if load_profiles_for_version(&ui_weak, &core, &client, &first)
+                .await
+                .is_err()
+            {
+                notify_profiles_failed(&ui_weak, &first);
+            }
+        }));
+    }
 }
 
 fn on_update_build_preview(ui_weak: &slint::Weak<AppWindow>, core: &SharedCore, data: &BuildData) {
     let preview = get_build_command_preview(core, data);
     ui_weak.update_state(move |s| {
         s.build_command_preview = preview.into();
+    });
+}
+
+/// Fetches profiles for `version`, stores them in `core`, and resets the
+/// selection UI. Callers handle fetch errors themselves.
+async fn load_profiles_for_version(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    client: &OpenWrtClient,
+    version: &Version,
+) -> anyhow::Result<()> {
+    ui_weak.switch_state_to(UIState::LoadingProfiles(version.clone()));
+    let profiles = client.fetch_profiles(version).await?;
+    if let Ok(mut c) = core.write() {
+        c.profiles.clone_from(&profiles);
+    }
+    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+        ui.update_state(|s| {
+            s.reset_profile();
+            s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
+            s.switch_to(UIState::Idle(None));
+        });
+        ui.invoke_request_profile_search_focus();
+    });
+    Ok(())
+}
+
+fn notify_profiles_failed(ui_weak: &slint::Weak<AppWindow>, version: &Version) {
+    let version = version.clone();
+    ui_weak.update_state(move |s| {
+        s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
+        s.profiles_fetch_failed = true;
+        let msg = format!("Failed to fetch profiles for version {version}");
+        s.set_notification(Notification::Error, Some(&msg));
+        s.switch_to(UIState::Idle(None));
     });
 }
 
@@ -1029,32 +1072,12 @@ fn on_version_changed(
     version: &SharedString,
 ) {
     let version: Version = version.as_str().into();
-    ui_weak.switch_state_to(UIState::LoadingProfiles(version.clone()));
     tokio::spawn(clone!((ui_weak, client, core), async move {
-        if let Ok(profiles) = client.fetch_profiles(&version).await {
-            if let Ok(mut c) = core.write() {
-                c.profiles = profiles;
-            }
-            let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                ui.update_state(|s| {
-                    s.reset_profile();
-                    s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
-                    s.switch_to(UIState::Idle(None));
-                });
-
-                let ui_weak = ui.as_weak();
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    ui.invoke_request_profile_search_focus();
-                });
-            });
-        } else {
-            ui_weak.update_state(move |s| {
-                s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
-                s.profiles_fetch_failed = true;
-                let msg = format!("Failed to fetch profiles for version {version}");
-                s.set_notification(Notification::Error, Some(&msg));
-                s.switch_to(UIState::Idle(None));
-            });
+        if load_profiles_for_version(&ui_weak, &core, &client, &version)
+            .await
+            .is_err()
+        {
+            notify_profiles_failed(&ui_weak, &version);
         }
     }));
 }
