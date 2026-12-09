@@ -145,20 +145,96 @@ impl MetadataCache {
 }
 
 fn parse_packages_stem(stem: &str) -> Option<(Version, Target)> {
-    let (version, rest) = {
-        let (version, rest) = stem.split_once(DELIM)?;
-        (Version::from(version), rest)
-    };
-
-    // rest = arch-subtarget-profile_id
-    let target = {
-        let mut parts = rest.splitn(3, DELIM);
-        let target = parts.next()?;
-        let subtarget = parts.next()?;
-        Target {
-            target: target.to_string(),
-            subtarget: subtarget.to_string(),
+    // The version spans at most two dash-separated parts ("25.12.6",
+    // "25.12.0-rc5", "25.12-SNAPSHOT"); try the longest leading run first
+    // so it wins over a shorter prefix that also parses as a `Version`.
+    let parts: Vec<&str> = stem.split(DELIM).collect();
+    for n in (1..=2).rev() {
+        if parts.len() < n + 2 {
+            continue;
         }
-    };
-    Some((version, target))
+        let candidate = parts[..n].join(DELIM);
+        let version = Version::from(candidate.as_str());
+        if version.to_string() == candidate {
+            return Some((
+                version,
+                Target {
+                    target: parts[n].to_string(),
+                    subtarget: parts[n + 1].to_string(),
+                },
+            ));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_packages_stem() {
+        let target = Target {
+            target: "x86".to_string(),
+            subtarget: "64".to_string(),
+        };
+        assert_eq!(
+            parse_packages_stem("25.12.6-x86-64-generic"),
+            Some((Version::from("25.12.6"), target.clone()))
+        );
+        assert_eq!(
+            parse_packages_stem("25.12.0-rc5-x86-64-generic"),
+            Some((Version::from("25.12.0-rc5"), target.clone()))
+        );
+        assert_eq!(
+            parse_packages_stem("25.12-SNAPSHOT-x86-64-generic"),
+            Some((Version::from("25.12-SNAPSHOT"), target.clone()))
+        );
+        assert_eq!(
+            parse_packages_stem("SNAPSHOT-x86-64-generic"),
+            Some((Version::from("SNAPSHOT"), target.clone()))
+        );
+        assert_eq!(
+            parse_packages_stem("25.12.6-qualcommbe-ipq95xx-8devices_kiwi-dvk"),
+            Some((
+                Version::from("25.12.6"),
+                Target {
+                    target: "qualcommbe".to_string(),
+                    subtarget: "ipq95xx".to_string(),
+                }
+            ))
+        );
+        assert_eq!(parse_packages_stem("bogus"), None);
+        assert_eq!(parse_packages_stem("25.12.6-x86"), None);
+    }
+
+    /// The parser only ever reads back stems our own writer produced.
+    /// These shapes are live-observed upstream: `-rcN` releases fill a
+    /// third of `.versions.json` (23 of 73 entries), dashed profile ids
+    /// (e.g. `8devices_kiwi-dvk`) ship in `.overview.json`.
+    #[test]
+    fn test_package_path_stem_round_trip() {
+        use std::ffi::OsStr;
+
+        let cache = MetadataCache::new(Path::new("/tmp/bouwer-cache-round-trip"));
+        for version in ["25.12.6", "25.12.0-rc5", "25.12-SNAPSHOT", "SNAPSHOT"] {
+            for profile in ["generic", "8devices_kiwi-dvk"] {
+                let path = cache.get_package_path(
+                    &Version::from(version),
+                    &Target::from("x86/64"),
+                    &ProfileId::from(profile),
+                );
+                let name = path.file_name().and_then(OsStr::to_str).expect("name");
+                let stem = name
+                    .strip_prefix(&format!("{PACKAGES_PREFIX}{DELIM}"))
+                    .and_then(|s| s.strip_suffix(SUFFIX))
+                    .expect("stem");
+                assert_eq!(
+                    parse_packages_stem(stem),
+                    Some((Version::from(version), Target::from("x86/64"))),
+                    "round trip failed for {stem}"
+                );
+            }
+        }
+    }
 }

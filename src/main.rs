@@ -259,6 +259,10 @@ fn setup_callbacks(
         on_show_rcs_toggled(&ui_weak, &core, data);
     }));
 
+    state_bridge.on_show_snapshots_toggled(clone!((ui_weak, core), move |data| {
+        on_show_snapshots_toggled(&ui_weak, &core, data);
+    }));
+
     state_bridge.on_version_changed(clone!((ui_weak, core, client), move |version| {
         on_version_changed(&ui_weak, &core, &client, &version);
     }));
@@ -680,7 +684,9 @@ fn on_fetch_from_device(
 
             s.switch_to(UIState::Idle(None));
 
-            if !device_version.same_release_series(&version.to_release_series()) {
+            if device_version.snapshot != version.snapshot
+                || !device_version.same_release_series(&version.to_release_series())
+            {
                 let device_series = device_version.to_release_series();
                 let msg = format!(
                     "Package list from {device_series} might be incompatible with {}.",
@@ -974,13 +980,33 @@ fn on_profile_selected(
 }
 
 fn on_show_rcs_toggled(ui_weak: &slint::Weak<AppWindow>, core: &SharedCore, data: ShowRcsData) {
-    let versions = &core.read().expect("Core lock poisoned").versions;
-    let filtered = filter_versions(versions, data.show_rcs);
+    let versions = core.read().expect("Core lock poisoned").versions.clone();
 
     ui_weak.update_state(move |s| {
+        let filtered = filter_versions(&versions, data.show_rcs, s.show_snapshots);
         s.versions = Rc::new(VecModel::from(filtered)).into();
 
         if !data.show_rcs && data.version.contains("-rc") {
+            s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
+            s.search_text = "".into();
+            s.selected_version = SharedString::new();
+            s.reset_profile();
+        }
+    });
+}
+
+fn on_show_snapshots_toggled(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    data: ShowSnapshotsData,
+) {
+    let versions = core.read().expect("Core lock poisoned").versions.clone();
+
+    ui_weak.update_state(move |s| {
+        let filtered = filter_versions(&versions, data.show_rcs, data.show_snapshots);
+        s.versions = Rc::new(VecModel::from(filtered)).into();
+
+        if !data.show_snapshots && data.version.contains("SNAPSHOT") {
             s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
             s.search_text = "".into();
             s.selected_version = SharedString::new();
@@ -1044,6 +1070,7 @@ fn init<F, Fut>(
 {
     let ui_weak = ui.as_weak();
     let show_rcs = ui.get_state().show_rcs;
+    let show_snapshots = ui.get_state().show_snapshots;
     tokio::spawn(clone!((core), async move {
         if !is_containers_available().await {
             ui_weak.update_state(|s| {
@@ -1069,7 +1096,7 @@ fn init<F, Fut>(
             c.versions.clone_from(&versions);
         }
 
-        let filtered = filter_versions(&versions, show_rcs);
+        let filtered = filter_versions(&versions, show_rcs, show_snapshots);
         let Some(first_version) = filtered.first().map(|s| Version::from(s.as_str())) else {
             ui_weak.set_notification(Notification::Error, Some("No OpenWrt versions found."));
             return; // No versions, nothing to load
@@ -1183,10 +1210,20 @@ async fn fetch_packages_for_profile(
     Ok(packages)
 }
 
-fn filter_versions(versions: &[Version], show_rcs: bool) -> Vec<SharedString> {
+fn filter_versions(
+    versions: &[Version],
+    show_rcs: bool,
+    show_snapshots: bool,
+) -> Vec<SharedString> {
     versions
         .iter()
-        .filter(|v| (show_rcs || v.rc.is_none()) && v.major >= MIN_SERIES)
+        .filter(|v| {
+            if v.snapshot {
+                show_snapshots
+            } else {
+                (show_rcs || v.rc.is_none()) && v.major >= MIN_SERIES
+            }
+        })
         .map(|v| v.to_string().into())
         .collect()
 }
@@ -1342,7 +1379,9 @@ async fn load_preset_from_path(
         s.removed_packages_text = removed_packages.into();
         s.switch_to(UIState::Idle(None));
 
-        if !version.same_release_series(&preset.release_series) {
+        if version.snapshot != preset.snapshot
+            || !version.same_release_series(&preset.release_series)
+        {
             let msg = format!(
                 "Package list from {} might be incompatible with {}.",
                 preset.release_series,

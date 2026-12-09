@@ -33,7 +33,7 @@ impl<'device> Device<'device> {
     pub fn fetch_packages(&self) -> anyhow::Result<(Version, Target, ProfileId, PackageList)> {
         let (version, target, profile_id) = self.get_system_info()?;
 
-        let is_apk = version.major >= 25;
+        let is_apk = version.uses_apk();
 
         let mut package_buffer = String::new();
         {

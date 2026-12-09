@@ -60,6 +60,7 @@ export struct AppState {
     selected_version: string,
     show_about: bool,
     show_rcs: bool,
+    show_snapshots: bool,
     show_device_dialog: bool,
     ssh_agent_identities: [string],
     status_text: string,
@@ -118,6 +119,12 @@ export struct ShowRcsData {
     show_rcs: bool,
 }
 
+export struct ShowSnapshotsData {
+    version: string,
+    show_rcs: bool,
+    show_snapshots: bool,
+}
+
 export global StateBridge {
     in-out property <AppState> state: {
         current_highlighted_profile_index: -1,
@@ -140,6 +147,7 @@ export global StateBridge {
     callback select_build_folder_requested();
     callback select_overlay_folder_requested();
     callback show_rcs_toggled(ShowRcsData);
+    callback show_snapshots_toggled(ShowSnapshotsData);
     callback update_build_preview(BuildData);
     callback version_changed(string);
 }
@@ -240,6 +248,24 @@ export component AppWindow inherits Window {
                         show_rcs: self.checked,
                         version: root.state.selected_version,
                     });
+                }
+            }
+
+            Switch {
+                text: "Show snapshot builds";
+                enabled: !root.state.busy;
+                checked <=> StateBridge.state.show_snapshots;
+
+                toggled => {
+                    StateBridge.show_snapshots_toggled({
+                        show_rcs: root.state.show_rcs,
+                        show_snapshots: self.checked,
+                        version: root.state.selected_version,
+                    });
+                }
+
+                Tooltip {
+                    text: @markdown("Snapshot builds track OpenWrt development and can break. Use for testing only.");
                 }
             }
 
