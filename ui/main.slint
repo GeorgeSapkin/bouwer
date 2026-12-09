@@ -56,6 +56,7 @@ export struct AppState {
     search_text: string,
     selected_id: string,
     selected_model: string,
+    selected_revision: string,
     selected_target: string,
     selected_version: string,
     show_about: bool,
@@ -241,6 +242,10 @@ export component AppWindow inherits Window {
                         version: root.state.selected_version,
                     });
                 }
+
+                Tooltip {
+                    text: @markdown("Pre-release builds (release candidates and snapshots) track OpenWrt development and can break. Use for testing only.");
+                }
             }
 
             ImageButton {
@@ -383,6 +388,18 @@ export component AppWindow inherits Window {
 
                     Text {
                         text: root.state.selected_id;
+                    }
+                }
+
+                if root.state.selected_revision != "" : Row {
+                    Text {
+                        text: "Revision:";
+                        font-weight: 700;
+                        horizontal-alignment: right;
+                    }
+
+                    Text {
+                        text: root.state.selected_revision;
                     }
                 }
 

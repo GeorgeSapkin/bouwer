@@ -187,9 +187,16 @@ fn setup_callbacks(
     }));
 
     state_bridge.on_load_preset_requested(clone!(
-        (ui_weak, core, cache, get_image_builder),
+        (ui_weak, core, cache, client, get_image_builder),
         move |version| {
-            on_load_preset(&ui_weak, &core, &cache, &get_image_builder, &version);
+            on_load_preset(
+                &ui_weak,
+                &core,
+                &cache,
+                &client,
+                &get_image_builder,
+                &version,
+            );
         }
     ));
 
@@ -245,9 +252,9 @@ fn setup_callbacks(
     }));
 
     state_bridge.on_profile_selected(clone!(
-        (ui_weak, core, cache, get_image_builder),
+        (ui_weak, core, cache, client, get_image_builder),
         move |data| {
-            on_profile_selected(&ui_weak, &core, &cache, &get_image_builder, &data);
+            on_profile_selected(&ui_weak, &core, &cache, &client, &get_image_builder, &data);
         }
     ));
 
@@ -255,8 +262,8 @@ fn setup_callbacks(
         tokio::spawn(refresh_downloaded_builders(ui_weak.clone()));
     }));
 
-    state_bridge.on_show_rcs_toggled(clone!((ui_weak, core), move |data| {
-        on_show_rcs_toggled(&ui_weak, &core, data);
+    state_bridge.on_show_rcs_toggled(clone!((ui_weak, core, client), move |data| {
+        on_show_rcs_toggled(&ui_weak, &core, &client, data);
     }));
 
     state_bridge.on_version_changed(clone!((ui_weak, core, client), move |version| {
@@ -680,7 +687,9 @@ fn on_fetch_from_device(
 
             s.switch_to(UIState::Idle(None));
 
-            if !device_version.same_release_series(&version.to_release_series()) {
+            if device_version.snapshot != version.snapshot
+                || !device_version.same_release_series(&version.to_release_series())
+            {
                 let device_series = device_version.to_release_series();
                 let msg = format!(
                     "Package list from {device_series} might be incompatible with {}.",
@@ -727,37 +736,49 @@ fn on_load_preset(
     ui_weak: &slint::Weak<AppWindow>,
     core: &SharedCore,
     cache: &MetadataCache,
+    client: &OpenWrtClient,
     get_image_builder: &GetImageBuilderFn,
     version: &SharedString,
 ) {
     ui_weak.switch_state_to(UIState::Idle(None));
     let version = version.as_str().into();
 
-    let future = clone!((ui_weak, core, cache, get_image_builder), async move {
-        let picker = rfd::AsyncFileDialog::new()
-            .add_filter("JSON files", &["json"])
-            .set_title("Load Preset")
-            .pick_file();
+    let future = clone!(
+        (ui_weak, core, cache, client, get_image_builder),
+        async move {
+            let picker = rfd::AsyncFileDialog::new()
+                .add_filter("JSON files", &["json"])
+                .set_title("Load Preset")
+                .pick_file();
 
-        let Some(path) = picker.await else {
-            ui_weak.switch_state_to(UIState::Idle(None));
-            return;
-        };
+            let Some(path) = picker.await else {
+                ui_weak.switch_state_to(UIState::Idle(None));
+                return;
+            };
 
-        ui_weak.switch_state_to(UIState::LoadingPreset);
+            ui_weak.switch_state_to(UIState::LoadingPreset);
 
-        let path = PathBuf::from(path);
-        if let Err(e) =
-            load_preset_from_path(&ui_weak, &core, &path, cache, &get_image_builder, &version).await
-        {
-            eprintln!("Error loading preset: {e}");
-            let msg = format!("{e}");
-            ui_weak.update_state(move |s| {
-                s.set_notification(Notification::Error, Some(&msg));
-                s.switch_to(UIState::Idle(None));
-            });
+            let path = PathBuf::from(path);
+            if let Err(e) = load_preset_from_path(
+                &ui_weak,
+                &core,
+                &path,
+                cache,
+                &client,
+                &get_image_builder,
+                &version,
+            )
+            .await
+            {
+                eprintln!("Error loading preset: {e}");
+                let msg = format!("{e}");
+                ui_weak.update_state(move |s| {
+                    s.set_notification(Notification::Error, Some(&msg));
+                    s.switch_to(UIState::Idle(None));
+                });
+            }
         }
-    });
+    );
     tokio::spawn(future);
 }
 
@@ -923,6 +944,7 @@ fn on_profile_selected(
     ui_weak: &slint::Weak<AppWindow>,
     core: &SharedCore,
     cache: &MetadataCache,
+    client: &OpenWrtClient,
     get_image_builder: &GetImageBuilderFn,
     data: &ProfileData,
 ) {
@@ -938,6 +960,7 @@ fn on_profile_selected(
         s.selected_id = profile.id.as_ref().into();
         s.selected_target = profile.target.to_string().into();
         s.selected_model = profile.format_all_models().into();
+        s.selected_revision = SharedString::new();
 
         s.switch_to(UIState::FetchingPackages);
     }));
@@ -946,53 +969,128 @@ fn on_profile_selected(
     let target = profile.target.clone();
     let profile_id = profile.id.clone();
 
-    let future = clone!((ui_weak, core, cache, get_image_builder), async move {
-        let exists = set_image_exists(&ui_weak, &get_image_builder, &version, &target, false).await;
-        if exists {
-            fetch_and_update_packages(
-                &ui_weak,
-                core,
-                cache,
-                &get_image_builder,
-                &version,
-                &target,
-                &profile_id,
-            )
-            .await;
-        } else {
-            let _ = ui_weak.upgrade_in_event_loop(|ui| {
-                ui.switch_state_to(UIState::Idle(None));
-
-                let ui_weak = ui.as_weak();
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    ui.invoke_request_profile_search_focus();
+    let future = clone!(
+        (ui_weak, core, cache, client, get_image_builder),
+        async move {
+            // Upstream revision is informational only: hide the grid row when
+            // the fetch fails, and ignore it if the selection moved on meanwhile.
+            if let Ok(revision) = client.fetch_snapshot_revision(&version, &target).await {
+                let selected = profile_id.as_ref().to_string();
+                ui_weak.update_state(move |s| {
+                    if s.selected_id.as_str() == selected {
+                        s.selected_revision = revision.into();
+                    }
                 });
-            });
+            }
+
+            let exists =
+                set_image_exists(&ui_weak, &get_image_builder, &version, &target, false).await;
+            if exists {
+                fetch_and_update_packages(
+                    &ui_weak,
+                    core,
+                    cache,
+                    &get_image_builder,
+                    &version,
+                    &target,
+                    &profile_id,
+                )
+                .await;
+            } else {
+                let _ = ui_weak.upgrade_in_event_loop(|ui| {
+                    ui.switch_state_to(UIState::Idle(None));
+
+                    let ui_weak = ui.as_weak();
+                    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                        ui.invoke_request_profile_search_focus();
+                    });
+                });
+            }
         }
-    });
+    );
     tokio::spawn(future);
 }
 
-fn on_show_rcs_toggled(ui_weak: &slint::Weak<AppWindow>, core: &SharedCore, data: ShowRcsData) {
-    let versions = &core.read().expect("Core lock poisoned").versions;
-    let filtered = filter_versions(versions, data.show_rcs);
+fn on_show_rcs_toggled(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    client: &OpenWrtClient,
+    data: ShowRcsData,
+) {
+    let versions = core.read().expect("Core lock poisoned").versions.clone();
+    let filtered = filter_versions(&versions, data.show_rcs);
+    let first = filtered.first().map(|s| Version::from(s.as_str()));
+
+    // Hiding pre-releases drops the selected version from the list when it is
+    // itself a pre-release, and an empty list leaves nothing to follow:
+    // either way the dependent selection state goes now.
+    let drop_selection = first.is_none()
+        || (!data.show_rcs && (data.version.contains("-rc") || data.version.contains("SNAPSHOT")));
 
     ui_weak.update_state(move |s| {
         s.versions = Rc::new(VecModel::from(filtered)).into();
+        s.search_text = SharedString::new();
 
-        if !data.show_rcs && data.version.contains("-rc") {
+        if drop_selection {
             s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
-            s.search_text = "".into();
             s.selected_version = SharedString::new();
             s.reset_profile();
         }
     });
+
+    if let Some(first) = first {
+        // The rebuilt model resets the combo to its first entry; follow it so
+        // the displayed version and the selection never disagree.
+        tokio::spawn(clone!((ui_weak, core, client), async move {
+            if load_profiles_for_version(&ui_weak, &core, &client, &first)
+                .await
+                .is_err()
+            {
+                notify_profiles_failed(&ui_weak, &first);
+            }
+        }));
+    }
 }
 
 fn on_update_build_preview(ui_weak: &slint::Weak<AppWindow>, core: &SharedCore, data: &BuildData) {
     let preview = get_build_command_preview(core, data);
     ui_weak.update_state(move |s| {
         s.build_command_preview = preview.into();
+    });
+}
+
+/// Fetches profiles for `version`, stores them in `core`, and resets the
+/// selection UI. Callers handle fetch errors themselves.
+async fn load_profiles_for_version(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    client: &OpenWrtClient,
+    version: &Version,
+) -> anyhow::Result<()> {
+    ui_weak.switch_state_to(UIState::LoadingProfiles(version.clone()));
+    let profiles = client.fetch_profiles(version).await?;
+    if let Ok(mut c) = core.write() {
+        c.profiles.clone_from(&profiles);
+    }
+    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+        ui.update_state(|s| {
+            s.reset_profile();
+            s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
+            s.switch_to(UIState::Idle(None));
+        });
+        ui.invoke_request_profile_search_focus();
+    });
+    Ok(())
+}
+
+fn notify_profiles_failed(ui_weak: &slint::Weak<AppWindow>, version: &Version) {
+    let version = version.clone();
+    ui_weak.update_state(move |s| {
+        s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
+        s.profiles_fetch_failed = true;
+        let msg = format!("Failed to fetch profiles for version {version}");
+        s.set_notification(Notification::Error, Some(&msg));
+        s.switch_to(UIState::Idle(None));
     });
 }
 
@@ -1003,32 +1101,12 @@ fn on_version_changed(
     version: &SharedString,
 ) {
     let version: Version = version.as_str().into();
-    ui_weak.switch_state_to(UIState::LoadingProfiles(version.clone()));
     tokio::spawn(clone!((ui_weak, client, core), async move {
-        if let Ok(profiles) = client.fetch_profiles(&version).await {
-            if let Ok(mut c) = core.write() {
-                c.profiles = profiles;
-            }
-            let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                ui.update_state(|s| {
-                    s.reset_profile();
-                    s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
-                    s.switch_to(UIState::Idle(None));
-                });
-
-                let ui_weak = ui.as_weak();
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    ui.invoke_request_profile_search_focus();
-                });
-            });
-        } else {
-            ui_weak.update_state(move |s| {
-                s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
-                s.profiles_fetch_failed = true;
-                let msg = format!("Failed to fetch profiles for version {version}");
-                s.set_notification(Notification::Error, Some(&msg));
-                s.switch_to(UIState::Idle(None));
-            });
+        if load_profiles_for_version(&ui_weak, &core, &client, &version)
+            .await
+            .is_err()
+        {
+            notify_profiles_failed(&ui_weak, &version);
         }
     }));
 }
@@ -1186,7 +1264,13 @@ async fn fetch_packages_for_profile(
 fn filter_versions(versions: &[Version], show_rcs: bool) -> Vec<SharedString> {
     versions
         .iter()
-        .filter(|v| (show_rcs || v.rc.is_none()) && v.major >= MIN_SERIES)
+        .filter(|v| {
+            if v.snapshot {
+                show_rcs
+            } else {
+                (show_rcs || v.rc.is_none()) && v.major >= MIN_SERIES
+            }
+        })
         .map(|v| v.to_string().into())
         .collect()
 }
@@ -1261,6 +1345,7 @@ async fn load_preset_from_path(
     core: &SharedCore,
     path: &Path,
     cache: MetadataCache,
+    client: &OpenWrtClient,
     get_image_builder: &GetImageBuilderFn,
     version: &Version,
 ) -> anyhow::Result<()> {
@@ -1310,6 +1395,7 @@ async fn load_preset_from_path(
         s.selected_id = profile_id.as_ref().into();
         s.selected_model = model.into();
         s.selected_target = target.to_string().into();
+        s.selected_revision = SharedString::new();
     }));
 
     let exists = set_image_exists(ui_weak, get_image_builder, version, &target, false).await;
@@ -1335,14 +1421,27 @@ async fn load_preset_from_path(
         c.packages.clone_from(&original_packages);
     }
 
-    ui_weak.upgrade_in_event_loop(clone!((version), move |ui| {
+    // Upstream revision is informational only: hide the grid row when the
+    // fetch fails.
+    let revision = client
+        .fetch_snapshot_revision(version, &target)
+        .await
+        .unwrap_or_default();
+
+    ui_weak.upgrade_in_event_loop(clone!((version, profile_id, revision), move |ui| {
         let mut s = ui.get_state();
         s.packages_text = preset.packages.to_string().into();
         s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
         s.removed_packages_text = removed_packages.into();
         s.switch_to(UIState::Idle(None));
 
-        if !version.same_release_series(&preset.release_series) {
+        if s.selected_id.as_str() == profile_id.as_ref() {
+            s.selected_revision = revision.into();
+        }
+
+        if version.snapshot != preset.snapshot
+            || !version.same_release_series(&preset.release_series)
+        {
             let msg = format!(
                 "Package list from {} might be incompatible with {}.",
                 preset.release_series,
@@ -1567,4 +1666,51 @@ async fn select_folder<F>(
 
         ui.invoke_recalculate_preview();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Release candidates and snapshots are pre-releases: hidden by
+    /// default, listed behind the pre-release toggle. Releases are never
+    /// treated as snapshots. Shapes mirror the live `.versions.json` list.
+    #[test]
+    fn test_filter_versions_prereleases() {
+        let versions: Vec<Version> = [
+            "SNAPSHOT",
+            "25.12-SNAPSHOT",
+            "25.12.6",
+            "25.12.0-rc5",
+            "25.12.0-rc1",
+            "25.12.0",
+            "24.10.0",
+        ]
+        .iter()
+        .map(|s| Version::from(*s))
+        .collect();
+
+        let shown: Vec<String> = filter_versions(&versions, false)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(shown, vec!["25.12.6", "25.12.0", "24.10.0"]);
+
+        let shown: Vec<String> = filter_versions(&versions, true)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                "SNAPSHOT",
+                "25.12-SNAPSHOT",
+                "25.12.6",
+                "25.12.0-rc5",
+                "25.12.0-rc1",
+                "25.12.0",
+                "24.10.0"
+            ]
+        );
+    }
 }

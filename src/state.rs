@@ -182,6 +182,7 @@ impl AppState {
         self.rootfs_size_text = SharedString::new();
         self.selected_id = SharedString::new();
         self.selected_model = SharedString::new();
+        self.selected_revision = SharedString::new();
         self.selected_target = SharedString::new();
         self.status_text = SharedString::new();
 
