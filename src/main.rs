@@ -187,9 +187,16 @@ fn setup_callbacks(
     }));
 
     state_bridge.on_load_preset_requested(clone!(
-        (ui_weak, core, cache, get_image_builder),
+        (ui_weak, core, cache, client, get_image_builder),
         move |version| {
-            on_load_preset(&ui_weak, &core, &cache, &get_image_builder, &version);
+            on_load_preset(
+                &ui_weak,
+                &core,
+                &cache,
+                &client,
+                &get_image_builder,
+                &version,
+            );
         }
     ));
 
@@ -245,9 +252,9 @@ fn setup_callbacks(
     }));
 
     state_bridge.on_profile_selected(clone!(
-        (ui_weak, core, cache, get_image_builder),
+        (ui_weak, core, cache, client, get_image_builder),
         move |data| {
-            on_profile_selected(&ui_weak, &core, &cache, &get_image_builder, &data);
+            on_profile_selected(&ui_weak, &core, &cache, &client, &get_image_builder, &data);
         }
     ));
 
@@ -729,37 +736,49 @@ fn on_load_preset(
     ui_weak: &slint::Weak<AppWindow>,
     core: &SharedCore,
     cache: &MetadataCache,
+    client: &OpenWrtClient,
     get_image_builder: &GetImageBuilderFn,
     version: &SharedString,
 ) {
     ui_weak.switch_state_to(UIState::Idle(None));
     let version = version.as_str().into();
 
-    let future = clone!((ui_weak, core, cache, get_image_builder), async move {
-        let picker = rfd::AsyncFileDialog::new()
-            .add_filter("JSON files", &["json"])
-            .set_title("Load Preset")
-            .pick_file();
+    let future = clone!(
+        (ui_weak, core, cache, client, get_image_builder),
+        async move {
+            let picker = rfd::AsyncFileDialog::new()
+                .add_filter("JSON files", &["json"])
+                .set_title("Load Preset")
+                .pick_file();
 
-        let Some(path) = picker.await else {
-            ui_weak.switch_state_to(UIState::Idle(None));
-            return;
-        };
+            let Some(path) = picker.await else {
+                ui_weak.switch_state_to(UIState::Idle(None));
+                return;
+            };
 
-        ui_weak.switch_state_to(UIState::LoadingPreset);
+            ui_weak.switch_state_to(UIState::LoadingPreset);
 
-        let path = PathBuf::from(path);
-        if let Err(e) =
-            load_preset_from_path(&ui_weak, &core, &path, cache, &get_image_builder, &version).await
-        {
-            eprintln!("Error loading preset: {e}");
-            let msg = format!("{e}");
-            ui_weak.update_state(move |s| {
-                s.set_notification(Notification::Error, Some(&msg));
-                s.switch_to(UIState::Idle(None));
-            });
+            let path = PathBuf::from(path);
+            if let Err(e) = load_preset_from_path(
+                &ui_weak,
+                &core,
+                &path,
+                cache,
+                &client,
+                &get_image_builder,
+                &version,
+            )
+            .await
+            {
+                eprintln!("Error loading preset: {e}");
+                let msg = format!("{e}");
+                ui_weak.update_state(move |s| {
+                    s.set_notification(Notification::Error, Some(&msg));
+                    s.switch_to(UIState::Idle(None));
+                });
+            }
         }
-    });
+    );
     tokio::spawn(future);
 }
 
@@ -925,6 +944,7 @@ fn on_profile_selected(
     ui_weak: &slint::Weak<AppWindow>,
     core: &SharedCore,
     cache: &MetadataCache,
+    client: &OpenWrtClient,
     get_image_builder: &GetImageBuilderFn,
     data: &ProfileData,
 ) {
@@ -940,6 +960,7 @@ fn on_profile_selected(
         s.selected_id = profile.id.as_ref().into();
         s.selected_target = profile.target.to_string().into();
         s.selected_model = profile.format_all_models().into();
+        s.selected_revision = SharedString::new();
 
         s.switch_to(UIState::FetchingPackages);
     }));
@@ -948,30 +969,45 @@ fn on_profile_selected(
     let target = profile.target.clone();
     let profile_id = profile.id.clone();
 
-    let future = clone!((ui_weak, core, cache, get_image_builder), async move {
-        let exists = set_image_exists(&ui_weak, &get_image_builder, &version, &target, false).await;
-        if exists {
-            fetch_and_update_packages(
-                &ui_weak,
-                core,
-                cache,
-                &get_image_builder,
-                &version,
-                &target,
-                &profile_id,
-            )
-            .await;
-        } else {
-            let _ = ui_weak.upgrade_in_event_loop(|ui| {
-                ui.switch_state_to(UIState::Idle(None));
-
-                let ui_weak = ui.as_weak();
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    ui.invoke_request_profile_search_focus();
+    let future = clone!(
+        (ui_weak, core, cache, client, get_image_builder),
+        async move {
+            // Upstream revision is informational only: hide the grid row when
+            // the fetch fails, and ignore it if the selection moved on meanwhile.
+            if let Ok(revision) = client.fetch_snapshot_revision(&version, &target).await {
+                let selected = profile_id.as_ref().to_string();
+                ui_weak.update_state(move |s| {
+                    if s.selected_id.as_str() == selected {
+                        s.selected_revision = revision.into();
+                    }
                 });
-            });
+            }
+
+            let exists =
+                set_image_exists(&ui_weak, &get_image_builder, &version, &target, false).await;
+            if exists {
+                fetch_and_update_packages(
+                    &ui_weak,
+                    core,
+                    cache,
+                    &get_image_builder,
+                    &version,
+                    &target,
+                    &profile_id,
+                )
+                .await;
+            } else {
+                let _ = ui_weak.upgrade_in_event_loop(|ui| {
+                    ui.switch_state_to(UIState::Idle(None));
+
+                    let ui_weak = ui.as_weak();
+                    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                        ui.invoke_request_profile_search_focus();
+                    });
+                });
+            }
         }
-    });
+    );
     tokio::spawn(future);
 }
 
@@ -1309,6 +1345,7 @@ async fn load_preset_from_path(
     core: &SharedCore,
     path: &Path,
     cache: MetadataCache,
+    client: &OpenWrtClient,
     get_image_builder: &GetImageBuilderFn,
     version: &Version,
 ) -> anyhow::Result<()> {
@@ -1358,6 +1395,7 @@ async fn load_preset_from_path(
         s.selected_id = profile_id.as_ref().into();
         s.selected_model = model.into();
         s.selected_target = target.to_string().into();
+        s.selected_revision = SharedString::new();
     }));
 
     let exists = set_image_exists(ui_weak, get_image_builder, version, &target, false).await;
@@ -1383,12 +1421,23 @@ async fn load_preset_from_path(
         c.packages.clone_from(&original_packages);
     }
 
-    ui_weak.upgrade_in_event_loop(clone!((version), move |ui| {
+    // Upstream revision is informational only: hide the grid row when the
+    // fetch fails.
+    let revision = client
+        .fetch_snapshot_revision(version, &target)
+        .await
+        .unwrap_or_default();
+
+    ui_weak.upgrade_in_event_loop(clone!((version, profile_id, revision), move |ui| {
         let mut s = ui.get_state();
         s.packages_text = preset.packages.to_string().into();
         s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
         s.removed_packages_text = removed_packages.into();
         s.switch_to(UIState::Idle(None));
+
+        if s.selected_id.as_str() == profile_id.as_ref() {
+            s.selected_revision = revision.into();
+        }
 
         if version.snapshot != preset.snapshot
             || !version.same_release_series(&preset.release_series)
