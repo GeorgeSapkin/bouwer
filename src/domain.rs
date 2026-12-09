@@ -68,6 +68,39 @@ pub struct OpenWrtOverview {
 #[derive(Deserialize)]
 pub struct OpenWrtVersions {
     pub versions_list: Vec<Version>,
+    #[serde(default)]
+    pub stable_version: Option<String>,
+    #[serde(default)]
+    pub oldstable_version: Option<String>,
+    #[serde(default)]
+    pub upcoming_version: Option<String>,
+}
+
+impl OpenWrtVersions {
+    /// Release series with rolling SNAPSHOT builds, derived from the
+    /// stable/oldstable/upcoming pointers. Empty or missing entries are
+    /// skipped; Docker tags alone never imply an available build.
+    pub fn snapshot_series(&self) -> Vec<ReleaseSeries> {
+        let mut series = Vec::new();
+        for v in [
+            &self.stable_version,
+            &self.oldstable_version,
+            &self.upcoming_version,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if v.is_empty() {
+                continue;
+            }
+            let s = ReleaseSeries::from(v.as_str());
+            if s.major == 0 || series.contains(&s) {
+                continue;
+            }
+            series.push(s);
+        }
+        series
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -224,6 +257,8 @@ impl<'iter> IntoIterator for &'iter PackageList {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Preset {
     pub release_series: ReleaseSeries,
+    #[serde(default)]
+    pub snapshot: bool,
     pub target: Target,
     pub profile_id: ProfileId,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -243,8 +278,10 @@ pub struct Preset {
 
 impl From<BuildData> for Preset {
     fn from(data: BuildData) -> Self {
+        let version = Version::from(data.version.as_str());
         Self {
-            release_series: data.version.as_str().into(),
+            release_series: ReleaseSeries::from(&version),
+            snapshot: version.snapshot,
             target: data.target.as_str().into(),
             profile_id: data.profile_id.as_str().into(),
             extra_image_name: (!data.extra_image_name.is_empty())
@@ -500,7 +537,11 @@ pub struct ReleaseSeries {
 
 impl Display for ReleaseSeries {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{:02}", self.major, self.minor)
+        if self.major == 0 && self.minor == 0 {
+            write!(f, "SNAPSHOT")
+        } else {
+            write!(f, "{}.{:02}", self.major, self.minor)
+        }
     }
 }
 
@@ -542,6 +583,28 @@ impl From<&Version> for ReleaseSeries {
         Self {
             major: v.major,
             minor: v.minor,
+        }
+    }
+}
+
+impl Version {
+    /// The rolling branch-snapshot build tracking `series`
+    /// (e.g. `25.12-SNAPSHOT`, or bare `SNAPSHOT` for `0.0`).
+    /// A release series carries no patch/rc detail, so the branch snapshot
+    /// is the only `Version` a series maps to in the snapshot pipeline.
+    /// Verified live: stable (`25.12`) and oldstable (`24.10`) both publish
+    /// `releases/<series>-SNAPSHOT` overviews; empty series are skipped.
+    pub fn branch_snapshot(series: &ReleaseSeries) -> Self {
+        if series.major == 0 && series.minor == 0 {
+            Self::main_snapshot()
+        } else {
+            Self {
+                major: series.major,
+                minor: series.minor,
+                patch: 0,
+                rc: None,
+                snapshot: true,
+            }
         }
     }
 }
@@ -598,6 +661,21 @@ impl From<&str> for Target {
     }
 }
 
+/// Splits `target-slug-version` (the part after `:` in an image tag) at the
+/// version boundary: scans `-` runs left to right and takes the first suffix
+/// that reads back as a version. The first hit is the longest version suffix,
+/// so `25.12-SNAPSHOT` wins over bare `SNAPSHOT`.
+fn split_target_version(stripped: &str) -> Option<(&str, Version)> {
+    stripped.match_indices('-').find_map(|(i, _)| {
+        let suffix = &stripped[i + 1..];
+        let version = Version::from(suffix);
+        version
+            .to_string()
+            .eq_ignore_ascii_case(suffix)
+            .then(|| (&stripped[..i], version))
+    })
+}
+
 impl TryFrom<&ImageTag> for Target {
     type Error = &'static str;
 
@@ -605,25 +683,22 @@ impl TryFrom<&ImageTag> for Target {
         let Some((_, stripped)) = tag.0.split_once(':') else {
             return Err("invalid tag format");
         };
-        let Some((idx, _)) = stripped.rmatch_indices('-').find(|&(i, _)| {
-            let suffix = &stripped[i + 1..];
-            suffix.starts_with(|c: char| c.is_ascii_digit()) && suffix.contains('.')
-        }) else {
+        let Some((target_slug, _)) = split_target_version(stripped) else {
             return Err("could not parse target and version");
         };
 
-        let target_slug = &stripped[..idx];
         Ok(Target::from(target_slug.replace('-', "/").as_str()))
     }
 }
 
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(from = "String")]
 pub struct Version {
     pub major: u8,
     pub minor: u8,
     pub patch: u8,
     pub rc: Option<u8>,
+    pub snapshot: bool,
 }
 
 impl Version {
@@ -634,10 +709,34 @@ impl Version {
     pub fn same_release_series(&self, other: &ReleaseSeries) -> bool {
         &self.to_release_series() == other
     }
+
+    pub fn main_snapshot() -> Self {
+        Self {
+            major: 0,
+            minor: 0,
+            patch: 0,
+            rc: None,
+            snapshot: true,
+        }
+    }
+
+    pub fn is_main_snapshot(&self) -> bool {
+        self.snapshot && self.major == 0 && self.minor == 0
+    }
+
+    pub fn uses_apk(&self) -> bool {
+        self.major >= 25 || self.is_main_snapshot()
+    }
 }
 
 impl Display for Version {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        if self.snapshot {
+            if self.is_main_snapshot() {
+                return write!(f, "SNAPSHOT");
+            }
+            return write!(f, "{}.{:02}-SNAPSHOT", self.major, self.minor);
+        }
         write!(f, "{}.{:02}.{}", self.major, self.minor, self.patch)?;
         if let Some(rc) = self.rc {
             write!(f, "-rc{rc}")?;
@@ -654,6 +753,27 @@ impl From<String> for Version {
 
 impl From<&str> for Version {
     fn from(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("SNAPSHOT") {
+            return Self::main_snapshot();
+        }
+
+        if let Some(series) = s
+            .strip_suffix("-SNAPSHOT")
+            .or_else(|| s.strip_suffix("-snapshot"))
+        {
+            let parts: Vec<&str> = series.split('.').collect();
+            return Self {
+                major: parts
+                    .first()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_default(),
+                minor: parts.get(1).and_then(|v| v.parse().ok()).unwrap_or_default(),
+                patch: 0,
+                rc: None,
+                snapshot: true,
+            };
+        }
+
         let parts: Vec<&str> = s.split('.').collect();
         let major = parts
             .first()
@@ -676,22 +796,30 @@ impl From<&str> for Version {
             minor,
             patch,
             rc,
+            snapshot: false,
         }
     }
 }
 
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.major
-            .cmp(&other.major)
-            .then(self.minor.cmp(&other.minor))
-            .then(self.patch.cmp(&other.patch))
-            .then(match (self.rc, other.rc) {
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(&b),
-            })
+        match (self.is_main_snapshot(), other.is_main_snapshot()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => self
+                .major
+                .cmp(&other.major)
+                .then(self.minor.cmp(&other.minor))
+                .then(self.snapshot.cmp(&other.snapshot))
+                .then(self.patch.cmp(&other.patch))
+                .then(match (self.rc, other.rc) {
+                    (None, None) => Ordering::Equal,
+                    (None, Some(_)) => Ordering::Greater,
+                    (Some(_), None) => Ordering::Less,
+                    (Some(a), Some(b)) => a.cmp(&b),
+                }),
+        }
     }
 }
 
@@ -708,14 +836,11 @@ impl TryFrom<&ImageTag> for Version {
         let Some((_, stripped)) = tag.0.split_once(':') else {
             return Err("invalid tag format");
         };
-        let Some((idx, _)) = stripped.rmatch_indices('-').find(|&(i, _)| {
-            let suffix = &stripped[i + 1..];
-            suffix.starts_with(|c: char| c.is_ascii_digit()) && suffix.contains('.')
-        }) else {
+        let Some((_, version)) = split_target_version(stripped) else {
             return Err("could not parse target and version");
         };
 
-        Ok(Version::from(&stripped[idx + 1..]))
+        Ok(version)
     }
 }
 
@@ -774,6 +899,117 @@ mod tests {
             assert_eq!(v.rc, rc);
             assert_eq!(v.to_string(), input);
         }
+    }
+
+    #[test]
+    fn test_snapshot_version_parsing_and_display() {
+        let v = Version::from("SNAPSHOT");
+        assert!(v.snapshot && v.is_main_snapshot());
+        assert_eq!(v.to_string(), "SNAPSHOT");
+
+        let v = Version::from("snapshot");
+        assert!(v.is_main_snapshot());
+        assert_eq!(v.to_string(), "SNAPSHOT");
+
+        let v = Version::from("25.12-SNAPSHOT");
+        assert!(v.snapshot && !v.is_main_snapshot());
+        assert_eq!((v.major, v.minor, v.patch), (25, 12, 0));
+        assert_eq!(v.rc, None);
+        assert_eq!(v.to_string(), "25.12-SNAPSHOT");
+    }
+
+    #[test]
+    fn test_snapshot_version_ordering() {
+        let snap = Version::from("SNAPSHOT");
+        let branch = Version::from("25.12-SNAPSHOT");
+        let rel = Version::from("25.12.6");
+        let rc = Version::from("25.12.0-rc1");
+        let next = Version::from("26.1.0");
+
+        assert!(rc < branch);
+        assert!(rel < branch);
+        assert!(branch < snap);
+        assert!(rel < snap);
+        assert!(branch < next);
+        assert_eq!(snap, Version::from("snapshot"));
+    }
+
+    #[test]
+    fn test_snapshot_tag_conversions() {
+        for (tag, target, version) in [
+            ("openwrt/imagebuilder:x86-64-SNAPSHOT", "x86/64", "SNAPSHOT"),
+            (
+                "openwrt/imagebuilder:x86-64-25.12-SNAPSHOT",
+                "x86/64",
+                "25.12-SNAPSHOT",
+            ),
+            (
+                "openwrt/imagebuilder:ramips-mt7621-24.10-SNAPSHOT",
+                "ramips/mt7621",
+                "24.10-SNAPSHOT",
+            ),
+        ] {
+            let tag = ImageTag::from(tag);
+            assert_eq!(Target::try_from(&tag).unwrap().to_string(), target);
+            assert_eq!(Version::try_from(&tag).unwrap().to_string(), version);
+        }
+    }
+
+    #[test]
+    fn test_snapshot_series_derivation() {
+        let versions_json = include_str!("../tests/versions.json");
+        let versions: OpenWrtVersions =
+            serde_json::from_str(versions_json).expect("Failed to deserialize versions fixture");
+        assert_eq!(
+            versions.snapshot_series(),
+            vec![
+                ReleaseSeries::from("25.12"),
+                ReleaseSeries::from("24.10")
+            ]
+        );
+
+        let sparse = OpenWrtVersions {
+            versions_list: Vec::new(),
+            stable_version: None,
+            oldstable_version: Some(String::new()),
+            upcoming_version: Some("bogus".to_string()),
+        };
+        assert!(sparse.snapshot_series().is_empty());
+    }
+
+    #[test]
+    fn test_branch_snapshot() {
+        let series = ReleaseSeries::from("25.12");
+        let snapshot = Version::branch_snapshot(&series);
+        assert!(snapshot.snapshot && !snapshot.is_main_snapshot());
+        assert_eq!(snapshot.to_string(), "25.12-SNAPSHOT");
+
+        let main = Version::branch_snapshot(&ReleaseSeries { major: 0, minor: 0 });
+        assert!(main.is_main_snapshot());
+        assert_eq!(main.to_string(), "SNAPSHOT");
+    }
+
+    #[test]
+    fn test_preset_snapshot_round_trip() {
+        let preset = Preset {
+            release_series: ReleaseSeries::from("25.12"),
+            target: Target::from("x86/64"),
+            profile_id: ProfileId::from("generic"),
+            extra_image_name: None,
+            rootfs_size: None,
+            packages: PackageList::from("luci"),
+            disabled_services: None,
+            overlay_path: None,
+            snapshot: true,
+        };
+        let json = serde_json::to_string(&preset).unwrap();
+        assert!(json.contains("\"snapshot\":true"));
+        let back: Preset = serde_json::from_str(&json).unwrap();
+        assert_eq!(preset, back);
+
+        let legacy = r#"{"release_series":"25.12","target":"x86/64","profile_id":"generic","packages":"luci"}"#;
+        let back: Preset = serde_json::from_str(legacy).unwrap();
+        assert!(!back.snapshot);
     }
 
     #[test]
@@ -956,6 +1192,7 @@ mod tests {
                 major: 23,
                 minor: 5,
             },
+            snapshot: false,
             target: "ath79/generic".into(),
             profile_id: "id".into(),
             extra_image_name: Some("openssl".into()),
@@ -982,6 +1219,7 @@ mod tests {
                 major: 23,
                 minor: 5,
             },
+            snapshot: false,
             target: "ath79/generic".into(),
             profile_id: "id".into(),
             extra_image_name: None,
