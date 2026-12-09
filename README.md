@@ -31,7 +31,7 @@ Bouwer means builder in Dutch.
 - Manages downloaded image builders and allows removing them from within the
   app.
 - Supports OpenWrt version 21.02 and above, including release candidates.
-- Supports rolling SNAPSHOT builds (main trunk and active stable-branch snapshots) via the "Show snapshot builds" toggle. Snapshots track development and can break; prefer releases for production devices.
+- Supports rolling SNAPSHOT builds (main trunk and active stable-branch snapshots) via the "Show pre-release versions" toggle. Snapshots track development and can break; prefer releases for production devices.
 
 ## Requirements
 

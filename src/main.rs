@@ -255,12 +255,8 @@ fn setup_callbacks(
         tokio::spawn(refresh_downloaded_builders(ui_weak.clone()));
     }));
 
-    state_bridge.on_show_rcs_toggled(clone!((ui_weak, core), move |data| {
-        on_show_rcs_toggled(&ui_weak, &core, data);
-    }));
-
-    state_bridge.on_show_snapshots_toggled(clone!((ui_weak, core, client), move |data| {
-        on_show_snapshots_toggled(&ui_weak, &core, &client, data);
+    state_bridge.on_show_rcs_toggled(clone!((ui_weak, core, client), move |data| {
+        on_show_rcs_toggled(&ui_weak, &core, &client, data);
     }));
 
     state_bridge.on_version_changed(clone!((ui_weak, core, client), move |version| {
@@ -979,39 +975,36 @@ fn on_profile_selected(
     tokio::spawn(future);
 }
 
-fn on_show_rcs_toggled(ui_weak: &slint::Weak<AppWindow>, core: &SharedCore, data: ShowRcsData) {
+fn on_show_rcs_toggled(
+    ui_weak: &slint::Weak<AppWindow>,
+    core: &SharedCore,
+    client: &OpenWrtClient,
+    data: ShowRcsData,
+) {
     let versions = core.read().expect("Core lock poisoned").versions.clone();
+    let filtered = filter_versions(&versions, data.show_rcs);
+    let first = filtered.first().map(|s| Version::from(s.as_str()));
+
+    // Hiding pre-releases drops the selected version from the list when it is
+    // itself a pre-release, and an empty list leaves nothing to follow:
+    // either way the dependent selection state goes now.
+    let drop_selection = first.is_none()
+        || (!data.show_rcs && (data.version.contains("-rc") || data.version.contains("SNAPSHOT")));
 
     ui_weak.update_state(move |s| {
-        let filtered = filter_versions(&versions, data.show_rcs, s.show_snapshots);
         s.versions = Rc::new(VecModel::from(filtered)).into();
+        s.search_text = SharedString::new();
 
-        if !data.show_rcs && data.version.contains("-rc") {
+        if drop_selection {
             s.profiles = Rc::new(VecModel::<SharedString>::default()).into();
-            s.search_text = "".into();
             s.selected_version = SharedString::new();
             s.reset_profile();
         }
     });
-}
 
-fn on_show_snapshots_toggled(
-    ui_weak: &slint::Weak<AppWindow>,
-    core: &SharedCore,
-    client: &OpenWrtClient,
-    data: ShowSnapshotsData,
-) {
-    let versions = core.read().expect("Core lock poisoned").versions.clone();
-    let filtered = filter_versions(&versions, data.show_rcs, data.show_snapshots);
-    let first = filtered.first().map(|s| Version::from(s.as_str()));
-
-    ui_weak.update_state(move |s| {
-        s.versions = Rc::new(VecModel::from(filtered)).into();
-    });
-
-    // The rebuilt model resets the combo to its first entry; follow it so
-    // the displayed version and the selection never disagree.
     if let Some(first) = first {
+        // The rebuilt model resets the combo to its first entry; follow it so
+        // the displayed version and the selection never disagree.
         tokio::spawn(clone!((ui_weak, core, client), async move {
             if load_profiles_for_version(&ui_weak, &core, &client, &first)
                 .await
@@ -1093,7 +1086,6 @@ fn init<F, Fut>(
 {
     let ui_weak = ui.as_weak();
     let show_rcs = ui.get_state().show_rcs;
-    let show_snapshots = ui.get_state().show_snapshots;
     tokio::spawn(clone!((core), async move {
         if !is_containers_available().await {
             ui_weak.update_state(|s| {
@@ -1119,7 +1111,7 @@ fn init<F, Fut>(
             c.versions.clone_from(&versions);
         }
 
-        let filtered = filter_versions(&versions, show_rcs, show_snapshots);
+        let filtered = filter_versions(&versions, show_rcs);
         let Some(first_version) = filtered.first().map(|s| Version::from(s.as_str())) else {
             ui_weak.set_notification(Notification::Error, Some("No OpenWrt versions found."));
             return; // No versions, nothing to load
@@ -1233,16 +1225,12 @@ async fn fetch_packages_for_profile(
     Ok(packages)
 }
 
-fn filter_versions(
-    versions: &[Version],
-    show_rcs: bool,
-    show_snapshots: bool,
-) -> Vec<SharedString> {
+fn filter_versions(versions: &[Version], show_rcs: bool) -> Vec<SharedString> {
     versions
         .iter()
         .filter(|v| {
             if v.snapshot {
-                show_snapshots
+                show_rcs
             } else {
                 (show_rcs || v.rc.is_none()) && v.major >= MIN_SERIES
             }
@@ -1629,4 +1617,51 @@ async fn select_folder<F>(
 
         ui.invoke_recalculate_preview();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Release candidates and snapshots are pre-releases: hidden by
+    /// default, listed behind the pre-release toggle. Releases are never
+    /// treated as snapshots. Shapes mirror the live `.versions.json` list.
+    #[test]
+    fn test_filter_versions_prereleases() {
+        let versions: Vec<Version> = [
+            "SNAPSHOT",
+            "25.12-SNAPSHOT",
+            "25.12.6",
+            "25.12.0-rc5",
+            "25.12.0-rc1",
+            "25.12.0",
+            "24.10.0",
+        ]
+        .iter()
+        .map(|s| Version::from(*s))
+        .collect();
+
+        let shown: Vec<String> = filter_versions(&versions, false)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(shown, vec!["25.12.6", "25.12.0", "24.10.0"]);
+
+        let shown: Vec<String> = filter_versions(&versions, true)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                "SNAPSHOT",
+                "25.12-SNAPSHOT",
+                "25.12.6",
+                "25.12.0-rc5",
+                "25.12.0-rc1",
+                "25.12.0",
+                "24.10.0"
+            ]
+        );
+    }
 }
